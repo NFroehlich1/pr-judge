@@ -36,13 +36,20 @@ final class Feedback {
         else fileBatches++;
         var files = batch.patches().stream().map(Patch::file).toList();
         var observations = new LinkedHashMap<String, Observation>();
+        var compared = new LinkedHashSet<String>();
         String method = context.method(batch);
         notes.forEach((id, note) -> {
-            boolean fileRow = id.startsWith("F");
-            String criterion = fileRow ? "Q01" : id;
+            boolean fileRow = ReviewBatch.fileRow(id);
+            String criterion = id;
+            if (fileRow) criterion = id.startsWith("D") ? "Q15" : "Q01";
             String component = note.file() == 0 ? "" : paths.get(note.file() - 1);
+            boolean singleComparison = files.size() == 1 && id.startsWith("Q15") && files.getFirst().equals(component);
+            if ((id.startsWith("D") || singleComparison) && (note.rating() == ReviewScore.PASS || note.finding())) {
+                compared.add(component);
+            }
             context.observe(criterion, component, fileRow ? context.fileMethod(batch) : method, note);
-            record(criterion, note, observations, context);
+            // Per-file passes establish coverage only. They cannot waive a required category.
+            if (!fileRow || note.needsVerification()) record(criterion, note, observations, context);
         });
         if (batch.crossCheck()) {
             assessment.interactions(observations);
@@ -67,7 +74,7 @@ final class Feedback {
                 record(issue.category(), prior, observations, context);
             }
         }
-        assessment.primary(files, cited, observations);
+        assessment.primary(files, cited, observations, compared);
     }
 
     Decision decide() {

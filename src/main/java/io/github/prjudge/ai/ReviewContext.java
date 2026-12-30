@@ -86,6 +86,7 @@ public final class ReviewContext {
     private final Map<Issue, String> resolved = new LinkedHashMap<>();
     private final List<Issue> outstanding = new ArrayList<>();
     private boolean complete;
+    private boolean incompleteResponse;
     private int gapsResolved;
 
     void recordGapAnswers(int count) {
@@ -126,13 +127,13 @@ public final class ReviewContext {
         return complete && tests.isEmpty() ? Map.copyOf(batches) : Map.of();
     }
 
-    void remember(String key, Map<String, Note> notes, int files) {
+    void remember(String key, Map<String, Note> notes, List<Patch> files) {
         if (ReviewBatch.reusable(notes, files)) batches.put(key, Map.copyOf(notes));
     }
 
     ReviewBatch reuse(String key, List<Patch> files) {
         var notes = priorBatches.get(key);
-        if (notes == null || !ReviewBatch.reusable(notes, files.size())) return null;
+        if (notes == null || !ReviewBatch.reusable(notes, files)) return null;
         reused.add(files);
         batches.put(key, notes);
         return ReviewBatch.files(files, () -> notes);
@@ -234,6 +235,14 @@ public final class ReviewContext {
 
     boolean known(Issue issue) {
         return previous != null && previous.open().stream().anyMatch(old -> old.key().equals(issue.key()));
+    }
+
+    void markIncomplete() {
+        incompleteResponse = true;
+    }
+
+    public boolean incompleteResponse() {
+        return incompleteResponse;
     }
 
     void complete() {

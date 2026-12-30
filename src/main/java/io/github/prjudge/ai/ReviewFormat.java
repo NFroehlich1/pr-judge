@@ -17,7 +17,9 @@ final class ReviewFormat {
     static final String FILE_INSTRUCTIONS = """
             Each F-numbered row reviews the matching file independently under Q01.
             For F2 cite file 2, and so on. Describe a specific effect of that file in a few words.
-            If evidence is insufficient, cite that file and answer UNCLEAR. Never exclude an F row.
+            Each D-numbered row compares the dependencies of its own file under Q15.
+            For D2 cite file 2. State the change and its impact independently of other manifests.
+            If evidence is insufficient, cite that file and answer UNCLEAR. Never exclude F or D rows.
             """;
 
     private static final String INSTRUCTIONS = """
@@ -73,7 +75,7 @@ final class ReviewFormat {
     }
 
     private static boolean requiresAssessment(String id) {
-        return id.equals("Q01") || id.equals("Q01.01") || id.startsWith("F") || id.startsWith("R") || id.startsWith("G");
+        return id.equals("Q01") || id.equals("Q01.01") || ReviewBatch.fileRow(id) || id.startsWith("R") || id.startsWith("G");
     }
 
     private record ExternalRow(int file, String evidence, Verdict verdict, String fix, String cause) {}
@@ -104,19 +106,21 @@ final class ReviewFormat {
         return fields;
     }
 
+    private static LinkedHashMap<String, Object> rowFields(String id, int files) {
+        var row = fields(0, files);
+        if (ReviewBatch.fileRow(id)) {
+            row.put("file", Map.of("type", "integer", "enum", List.of(ReviewBatch.target(id))));
+        }
+        if (requiresAssessment(id)) {
+            row.putFirst("verdict", Map.of("type", "string", "enum",
+                    List.of(Verdict.DEFECT, Verdict.IMPROVEMENT, Verdict.PASS, Verdict.UNCLEAR)));
+        }
+        return row;
+    }
+
     static Map<String, Object> schema(List<String> rows, int files) {
         var categories = new LinkedHashMap<String, Object>();
-        for (String id : rows) {
-            var row = fields(0, files);
-            if (id.startsWith("F")) {
-                row.put("file", Map.of("type", "integer", "enum", List.of(Integer.parseInt(id.substring(1)))));
-            }
-            if (requiresAssessment(id)) {
-                row.put("verdict", Map.of("type", "string", "enum",
-                        List.of(Verdict.DEFECT, Verdict.IMPROVEMENT, Verdict.PASS, Verdict.UNCLEAR)));
-            }
-            categories.put(id, object(row));
-        }
+        for (String id : rows) categories.put(id, object(rowFields(id, files)));
         return object(categories);
     }
 
@@ -140,6 +144,15 @@ final class ReviewFormat {
         var categories = new LinkedHashMap<String, Object>();
         for (String id : rows) {
             String reference = requiresAssessment(id) ? "#/$defs/Required" : "#/$defs/Assessment";
+            if (ReviewBatch.fileRow(id)) {
+                String name = "File" + ReviewBatch.target(id);
+                definitions.computeIfAbsent(name, key -> {
+                    var row = rowFields(id, files);
+                    row.put("cause", Map.of("type", "string"));
+                    return object(row);
+                });
+                reference = "#/$defs/" + name;
+            }
             // Structured output references must stand alone. Titles travel in the instructions.
             categories.put(id, Map.of("$ref", reference));
         }

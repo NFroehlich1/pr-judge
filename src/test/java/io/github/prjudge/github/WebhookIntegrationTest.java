@@ -41,6 +41,10 @@ class WebhookIntegrationTest {
     private final BlockingQueue<JsonNode> checks = new LinkedBlockingQueue<>();
     private final Queue<Throwable> failures = new ConcurrentLinkedQueue<>();
     private final InetSocketAddress local = new InetSocketAddress("127.0.0.1", 0);
+    private volatile boolean moveDuringLookup;
+    private volatile int emptyLookups;
+    private volatile int checkLookups;
+    private volatile int starts;
     private int analyses;
     private boolean offline;
     private volatile boolean rejectPublication;
@@ -332,7 +336,7 @@ class WebhookIntegrationTest {
         poller.poll(apiClient, externalReview);
         var error = nextResult("failure", "🔵 Analysis unavailable");
         assertTrue(error.at("/output/summary").asString().contains("gpt-6.3-astra"));
-        assertTrue(checkIdentity.startsWith("diff-v11/gpt-6.3-astra/"));
+        assertTrue(checkIdentity.startsWith("diff-v12/gpt-6.3-astra/"));
         poller.poll(apiClient, externalReview);
         assertEquals(2, analyses);
         assertTrue(checks.isEmpty());
@@ -410,6 +414,59 @@ class WebhookIntegrationTest {
         new PullRequestPoller(52, List.of(target)).poll(apiClient, review);
         nextResult("failure", "🟡 Improvements suggested");
         assertThrows(IllegalArgumentException.class, () -> new PullRequestPoller(51, List.of(target, target)));
+    }
+
+    @Test
+    void missingFirstLookupRetriesPublicationOfTheSameCheck() throws Exception {
+        emptyLookups = 1;
+        assertEquals(202, post("pull_request", "opened", "visible-late", null));
+        nextResult("failure", "🟡 Improvements suggested");
+        assertEquals(2, checkLookups);
+        assertEquals(1, starts);
+        assertEquals(1, analyses);
+        assertEquals(204, post("pull_request", "opened", "visible-late", null));
+        assertTrue(checks.isEmpty());
+    }
+
+    @Test
+    void aHeadChangeWhileWaitingCannotPublishAnApproval() throws Exception {
+        emptyLookups = 1;
+        moveDuringLookup = true;
+        var clean = new DiffReview((files, ids) -> {
+            var notes = new LinkedHashMap<String, Note>();
+            for (String id : ids) notes.put(id, new Note("2", 1, "Verified synthetic patch.", ""));
+            return notes;
+        });
+        var repository = apiClient.connect(19, 41, "team/device");
+        new PullRequestCheck(repository, 41, POLICY, clean).run(7);
+        nextResult("failure", "🔵 Revision changed");
+        assertEquals(1, starts);
+        assertEquals(2, checkLookups);
+    }
+
+    @Test
+    void exhaustedLookupsLeaveTheDeliveryEligibleForRedelivery(@TempDir Path directory) throws Exception {
+        emptyLookups = Integer.MAX_VALUE;
+        var job = new GitHubEvents.Job("absent", "pull_request", 19, 41, "team/device", 7, "");
+        var next = new GitHubEvents.Job("next", "pull_request", 19, 41, "team/device", 7, "");
+        var progressed = new CountDownLatch(1);
+        try (var queue = new DeliveryQueue(directory, item -> {
+            if (item.equals(job)) events.process(item);
+            else progressed.countDown();
+        })) {
+            queue.start();
+            assertEquals(202, queue.enqueue(job));
+            assertEquals(202, queue.enqueue(next));
+            assertTrue(progressed.await(6, TimeUnit.SECONDS));
+        }
+        assertEquals(3, checkLookups);
+        assertEquals(1, starts);
+        assertEquals(1, analyses);
+        assertTrue(checks.isEmpty());
+        try (var reopened = new DeliveryQueue(directory, events::process)) {
+            assertEquals(204, reopened.enqueue(next));
+            assertEquals(202, reopened.enqueue(job));
+        }
     }
 
     @Test
@@ -568,6 +625,14 @@ class WebhookIntegrationTest {
         assertEquals("Bearer " + INSTALLATION_TOKEN, auth);
         if (path.equals("/repos/team/device/commits/" + HEAD + "/check-runs")) {
             assertTrue(exchange.getRequestURI().getQuery().contains("app_id="));
+            checkLookups++;
+            if (checkLookups <= emptyLookups) {
+                if (moveDuringLookup) {
+                    reads = 1;
+                    moveHead = true;
+                }
+                return Map.of("check_runs", List.of());
+            }
             return Map.of("check_runs", lastPublished == null ? List.of() : List.of(lastPublished));
         }
         return switch (path) {
@@ -579,6 +644,7 @@ class WebhookIntegrationTest {
             case PR + "/files" -> List.of(Map.of("filename", "src/App.java", "additions", 1,
                     "deletions", 0, "patch", "@@ -0,0 +1 @@\n+int x = 50;"));
             case CHECKS -> {
+                starts++;
                 var data = MAPPER.readTree(exchange.getRequestBody());
                 assertEquals("POST", exchange.getRequestMethod());
                 assertEquals("PR Judge / Merge Gate", data.path("name").asString());

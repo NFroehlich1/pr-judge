@@ -222,7 +222,7 @@ final class ReviewStore {
         var findings = archive().changes(scope, context.alignedPrevious(), snapshot, context.resolutions());
         return new EvidenceLog.Run(checkId, scope, plan.base(), plan.head(), policyVersion(), engine, evidenceKey(),
                 tests, Instant.now().toString(), status, durationMillis,
-                context.usage(), hashes, context.observations(), findings, snapshot != null);
+                context.usage(), hashes, context.observations(), findings, snapshot != null && !context.incompleteResponse());
     }
 
     private EvidenceLog append(EvidenceLog.Run run) throws IOException {

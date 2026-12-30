@@ -94,7 +94,12 @@ final class PullRequestCheck {
         var run = previous == null ? target.start() : resume(target, previous);
         var result = analyze(target, run, path, pull, store);
         if (previous != null && result.status() == ERROR) return false;
-        return target.finish(run, result);
+        return finish(target, run, result, pull, store);
+    }
+
+    private boolean finish(GitHubCheck target, GitHubCheck.Run run, Result result, JsonNode pull, ReviewStore store)
+            throws IOException, InterruptedException {
+        return target.finish(run, result, () -> current("/pulls/" + target.number(), pull, store));
     }
 
     private GitHubCheck.Run resume(GitHubCheck target, JsonNode check) {
@@ -111,11 +116,11 @@ final class PullRequestCheck {
         } else if ((publicOnly() && !isPublicPull(pull)) || !current("/pulls/" + target.number(), pull, store)) {
             result = new Result(STALE, "Revision or review permissions changed before publication.");
         }
-        return target.finish(resume(target, running), result);
+        return finish(target, resume(target, running), result, pull, store);
     }
 
     private Result analyze(GitHubCheck target, GitHubCheck.Run run, String path, JsonNode pull, ReviewStore store)
-            throws InterruptedException {
+            throws InterruptedException, GitHubCheck.Unconfirmed {
         long started = System.nanoTime();
         try {
             Result blocked = store == null ? null : store.testFailure();
@@ -128,6 +133,8 @@ final class PullRequestCheck {
             if (!target.active(run)) return new Result(STALE, "A newer check superseded this attempt.");
             long durationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
             return store.record(run.attempt().id(), context, result, durationMillis);
+        } catch (GitHubCheck.Unconfirmed unknown) {
+            throw unknown;
         } catch (IOException | RuntimeException failure) {
             return new Result(ERROR, "Unable to verify the GitHub diff or review history. Check installation and operator state.");
         }

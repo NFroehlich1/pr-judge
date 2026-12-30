@@ -144,6 +144,27 @@ class EvidenceStoreTest {
     }
 
     @Test
+    void conflictingRowsRetainBlockersOnlyOnTheirAssignedFileAfterRestart(@TempDir Path dir) throws Exception {
+        var plan = new ReviewPlan(41, 7, BASE, HEAD, List.of("Banner.java", "Billing.java"), POLICY);
+        var store = new ReviewStore(dir, plan, OpenAiReview.PROFILE.engine());
+        var context = store.load();
+        var reviewer = new DiffReview((files, ids) -> {
+            var notes = new java.util.LinkedHashMap<String, DiffReview.Note>();
+            for (String id : ids) notes.put(id, new DiffReview.Note("2", 1, "Reviewed.", ""));
+            notes.put("F2", new DiffReview.Note("0", 1, "Tax omitted.", "Add tax."));
+            return notes;
+        });
+        var patches = List.of(new Patch("Banner.java", "+return 42;"), new Patch("Billing.java", "+return total;"));
+        var result = reviewer.review(POLICY, patches, () -> {}, context);
+        store.record(100, context, result, 10);
+        var next = new ReviewPlan(41, 7, BASE, "a1".repeat(20), plan.files(), POLICY);
+        var reopened = new ReviewStore(dir, next, OpenAiReview.PROFILE.engine());
+        assertFalse(reopened.archive().runs().getLast().complete());
+        assertEquals(1, reopened.previous().open().size());
+        assertEquals("Billing.java", reopened.previous().open().getFirst().path());
+    }
+
+    @Test
     void reopenedStateReadsTheSameReceiptHistoryAndArchive(@TempDir Path dir) throws Exception {
         var store = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
         var run = review(store);

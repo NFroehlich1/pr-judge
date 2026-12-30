@@ -108,29 +108,36 @@ final class DeliveryQueue implements AutoCloseable {
         }
     }
 
+    private enum Outcome { COMPLETED, RETRY, REDELIVER }
+
     private void execute(Pending item) {
-        boolean done = false;
+        Outcome outcome = Outcome.RETRY;
         try {
             handler.process(item.job());
-            done = true;
+            outcome = Outcome.COMPLETED;
+        } catch (GitHubCheck.Unconfirmed absent) {
+            // The publication path has exhausted its retries. Replaying a whole push could
+            // rerun the model for every PR on that branch. Keep this ID eligible for redelivery.
+            System.err.println("Delivery " + item.job().delivery() + " deferred. " + absent.getMessage());
+            outcome = Outcome.REDELIVER;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             if (workers.isShutdown()) return;
         } catch (Exception failure) {
             System.err.println("Delivery " + item.job().delivery() + " failed (" + failure.getClass().getSimpleName() + ").");
         }
-        finish(item, done);
+        finish(item, outcome);
     }
 
-    private synchronized void finish(Pending item, boolean done) {
+    private synchronized void finish(Pending item, Outcome outcome) {
         var pending = new ArrayList<>(state.pending());
         var completed = new ArrayList<>(state.completed());
         int index = pending.indexOf(item);
-        if (!done && item.failures() + 1 < MAX_ATTEMPTS) {
+        if (outcome == Outcome.RETRY && item.failures() + 1 < MAX_ATTEMPTS) {
             pending.set(index, new Pending(item.job(), item.failures() + 1));
         } else {
             pending.remove(index);
-            if (done) {
+            if (outcome == Outcome.COMPLETED) {
                 completed.add(item.job().delivery());
                 if (completed.size() > RECENT) completed.removeFirst();
             } else {

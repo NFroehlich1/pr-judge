@@ -11,12 +11,26 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 /** One publication target. Only a matching app, revision and policy can resume it. */
 record GitHubCheck(GitHubApi.Repository repository, long repositoryId, int number, String head, String base,
                    String engine, String identity, Retry retry) {
     private static final Duration MAX_ATTEMPT_AGE = Duration.ofHours(2);
+
+    private static final List<Duration> LOOKUP_DELAYS = List.of(Duration.ofMillis(250), Duration.ofSeconds(1));
+
+    static final class Unconfirmed extends IOException {
+        Unconfirmed(long check) {
+            super("Could not confirm GitHub check " + check + " after publication lookups.");
+        }
+    }
+
+    @FunctionalInterface
+    interface Freshness {
+        boolean current() throws IOException, InterruptedException;
+    }
 
     static boolean interrupted(JsonNode check) {
         String start = check.path("started_at").asString(check.path("created_at").asString(""));
@@ -42,18 +56,34 @@ record GitHubCheck(GitHubApi.Repository repository, long repositoryId, int numbe
         return null;
     }
 
+    private enum Publication { WRITE, SKIP, WAIT }
+
+    // A check we just started can be absent from the list. Retry the lookup, never the analysis.
     boolean active(Run run) throws IOException, InterruptedException {
-        var latest = latest(run.appId());
-        if (latest == null) return false;
+        for (int lookup = 0; ; lookup++) {
+            var action = publication(run.attempt(), latest(run.appId()));
+            if (action != Publication.WAIT) return action == Publication.WRITE;
+            if (lookup == LOOKUP_DELAYS.size()) throw new Unconfirmed(run.attempt().id());
+            Thread.sleep(LOOKUP_DELAYS.get(lookup));
+        }
+    }
+
+    private Publication publication(Attempt expected, JsonNode latest) {
+        if (latest == null) return Publication.WAIT;
+        String key = latest.path("external_id").asString("");
+        long id = latest.path("id").asLong();
+        if (key.isBlank() || id < expected.id()) return Publication.WAIT;
+        var active = new Attempt(key, id);
+        if (expected.resolve(active, "EXECUTING", null) == ReviewStatus.STALE) {
+            return id == expected.id() ? Publication.WAIT : Publication.SKIP;
+        }
         String status = latest.path("status").asString("");
-        boolean localRetry = retry == Retry.TRANSIENT_FAILURES && status.equals("completed")
+        if (status.equals("in_progress")) return Publication.WRITE;
+        if (!status.equals("completed")) return Publication.WAIT;
+        boolean localRetry = retry == Retry.TRANSIENT_FAILURES
                 && "failure".equals(latest.path("conclusion").asString(""))
                 && Result.retryable(latest.at("/output/title").asString(""));
-        if (!status.equals("in_progress") && !localRetry) return false;
-        String key = latest.path("external_id").asString("");
-        if (key.isBlank()) return false;
-        var active = new Attempt(key, latest.path("id").asLong());
-        return run.attempt().resolve(active, "EXECUTING", null) == ReviewStatus.RUNNING;
+        return localRetry ? Publication.WRITE : Publication.SKIP;
     }
 
     private JsonNode latest(long appId) throws IOException, InterruptedException {
@@ -67,9 +97,12 @@ record GitHubCheck(GitHubApi.Repository repository, long repositoryId, int numbe
         return null;
     }
 
-    boolean finish(Run run, Result result)
+    boolean finish(Run run, Result result, Freshness freshness)
             throws IOException, InterruptedException {
         if (!active(run)) return false;
+        if (result.status().allowsMerge() && !freshness.current()) {
+            result = new Result(ReviewStatus.STALE, "Revision or evidence changed before publication.");
+        }
         long check = run.attempt().id();
         String revision = "PR #" + number + " · head " + head + " · base " + base + "\n\n"
                 + "Reviewer · " + engine + "\n\n";

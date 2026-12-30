@@ -63,7 +63,7 @@ One invocation lists open PRs and checks the latest result from the installed ap
 
 ### OpenAI for public repositories
 
-The external reviewer requires a numbered text patch for every pass, defect and improvement. Only unclear or unrelated observations may use file zero. The response schema enforces this during generation, and the adapter still rejects unsupported passes. The new OpenAI engine (diff-v11) and local engine (diff-v5) invalidate older checks. The first OpenAI poll after an upgrade can incur charges for every open PR. Previous baseline files stay on disk. Run a fresh scan to use baseline context with the new engine.
+The external reviewer requires a numbered text patch for every pass, defect and improvement. Only unclear or unrelated observations may use file zero. The response schema enforces this during generation, and the adapter still rejects unsupported passes. The new OpenAI engine (diff-v12) and local engine (diff-v6) invalidate older checks. The first OpenAI poll after an upgrade can incur charges for every open PR. Previous baseline files stay on disk. Run a fresh scan to use baseline context with the new engine.
 
 To opt in, add a top-level `"openAiKeyFile": "/absolute/path/to/openai.key"` alongside `appId` in the private polling file. The setting applies to **every target in that file**. Use a separate list for local reviews. Removing the property returns polling to Ollama. An invalid key configuration stops the run. The webhook server continues to use Ollama.
 
@@ -193,6 +193,8 @@ java -jar target/pr-judge.jar serve "$HOME/.config/pr-judge/policy.json"
 
 The policy directory must have mode 700 and allow writes by the service account. A single process holds `webhooks.lock`. Before acknowledging a delivery with HTTP 202 the server atomically replaces `webhooks.json` with the pending job included. It stores delivery and repository identifiers, event type and routing fields. It fetches current PR data when processing the job. Raw webhook bodies, signatures and installation tokens stay out of the queue.
 
+After creating a check, the worker verifies its identity before publishing. If the check is missing from the list, the worker repeats the lookup after 250 ms and then after another second. These lookups keep the same check and analysis. If the worker still cannot confirm the check, it logs the check and delivery IDs and leaves the delivery eligible for manual redelivery. Inspect the check in GitHub before redelivering. A manual redelivery starts a fresh attempt.
+
 On restart, pending jobs resume and the last 2,048 completed delivery IDs remain deduplicated. Delivery is at least once. A crash after a GitHub update and before a local acknowledgement can repeat a check. Monitor errors and redeliver exhausted jobs from GitHub after fixing the cause.
 
 Forward only HTTPS POST requests to `http://127.0.0.1:8080/github` through a reverse proxy on the same host. Preserve the body and GitHub headers. Set request timeouts, a 2 MiB body limit and rate limits. Run one instance. Restart after changing the policy and re-request checks on all open PRs before relying on the new policy.
@@ -217,7 +219,7 @@ After a live pilot, use [branch rules](https://docs.github.com/en/repositories/c
 - One scorecard keeps the worst result per category and lists distinct findings with original paths. Related findings are grouped in the report. Missing coverage, a failed call or an interrupted review cannot pass. Once the agent has recorded an external attempt, polling will not retry that revision automatically.
 - The local model has a 24,576-token context. Both clients bound output size and use a four-minute timeout per request. Keep the Mac awake while the check runs. Confirm that the model fits the host before enabling more repositories.
 - The gate targets a PR head and rechecks its base. There is no merge-queue evaluation. GitHub checks are attached to a commit. Keep one open PR per head SHA. Do not rely on this pilot as the sole protection for shared heads or concurrent merges.
-- Up to four repositories can process webhook deliveries concurrently. Jobs for one repository run serially. HTTP 503 indicates the queue is unavailable or has 64 pending jobs. Processing exceptions trigger up to two retries with delays of one and four seconds. Completed review verdicts end the job, including failed checks. There is no distributed queue or automatic reconciliation of missed events.
+- Up to four repositories can process webhook deliveries concurrently. Jobs for one repository run serially. HTTP 503 indicates the queue is unavailable or has 64 pending jobs. Except for exhausted check lookups, processing exceptions trigger up to two retries with delays of one and four seconds. Completed review verdicts end the job, including failed checks. There is no distributed queue or automatic reconciliation of missed events.
 - The worker compares the latest GitHub check ID, app, head and review identity before publication. This narrows the race window for superseded attempts. GitHub reads and writes are separate requests. A check can change between them. OpenAI pollers sharing an operator directory use one lock per PR. Use one host and one delivery mode per repository.
 
 ## Evidence store
@@ -235,6 +237,8 @@ code review. Remove the records and exports when retiring a PR.
 | `scan-` | Optional full repository review bound to a base commit and scan version |
 | `baseline-` | Local Git inventory for the base commit at export time |
 | `report-` | Local HTML and JSON snapshots for the selected PR. Re-export to refresh. |
+
+A review with missing or conflicting rows retains its open findings for the next revision. The archive marks the attempt incomplete. The affected batch cannot be reused, and an incomplete response cannot become a repository baseline.
 
 The first successful state write incorporates compatible data from the old `review-`, `publication-`, `batches-` and `evidence-` files. Once the new state exists, those files are ignored. Keep backups private. Retire the older files after verifying the upgrade. Do not mix worker versions against a shared directory.
 

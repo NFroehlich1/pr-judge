@@ -22,7 +22,7 @@ class DecisionCasesTest {
     Stream<DynamicTest> contract() throws Exception {
         var spec = MAPPER.readTree(Files.readString(Path.of("spec/decision-cases.json")));
         var cases = spec.path("cases");
-        assertEquals(37, cases.size());
+        assertEquals(39, cases.size());
         return cases.valueStream().map(test -> DynamicTest.dynamicTest(test.path("name").asString(), () -> {
             var input = (ObjectNode) spec.path("baseline").deepCopy();
             merge(input, (ObjectNode) test.path("patch"));

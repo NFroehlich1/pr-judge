@@ -23,6 +23,13 @@ public final class ReviewJudge {
 
     public Decision assess(ReviewPolicy policy, List<String> files, List<Change> changes,
                            Map<String, Measurement> measurements) {
+        return assess(policy, files, changes, measurements, Set.of());
+    }
+
+    // Manual reports have a single Q15 row per change. The static reviewer also supplies
+    // file-bound comparisons collected before aggregating its primary batches.
+    Decision assess(ReviewPolicy policy, List<String> files, List<Change> changes,
+                    Map<String, Measurement> measurements, Set<String> compared) {
         var assessment = new Assessment();
         var expectedFiles = Set.copyOf(files);
         var covered = new HashSet<String>();
@@ -34,6 +41,10 @@ public final class ReviewJudge {
                 return Decision.stop(ERROR, label + "contains an unknown file or row.");
             }
             if (change.files().isEmpty()) assessment.missing(label + "has no files.");
+            var manifests = change.files().stream().filter(ReviewJudge::isDependencyFile).distinct().toList();
+            if (manifests.size() > 1 && !compared.containsAll(manifests)) {
+                assessment.missing(label + "needs a separate Q15 comparison for each dependency file.");
+            }
             covered.addAll(change.files());
             assessRows(policy, change, label, assessment);
         }
@@ -84,7 +95,7 @@ public final class ReviewJudge {
         return null;
     }
 
-    static boolean isDependencyFile(String path) {
+    public static boolean isDependencyFile(String path) {
         return switch (path.substring(path.lastIndexOf('/') + 1)) {
             case "pom.xml", "build.gradle", "build.gradle.kts", "package.json", "package-lock.json",
                  "pnpm-lock.yaml", "yarn.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum",

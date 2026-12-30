@@ -90,6 +90,24 @@ class OllamaTest {
     }
 
     @Test
+    void localDependencyRowsCannotCiteTheOtherManifest() throws Exception {
+        var files = List.of(new Patch("package.json", "+ui"), new Patch("pom.xml", "+jvm"));
+        var initial = (ObjectNode) MAPPER.readTree(content);
+        var jvm = MAPPER.valueToTree(Map.of("file", 2, "verdict", "PASS",
+                "evidence", "Compared JVM library.", "fix", ""));
+        initial.set("F1", initial.get("Q01"));
+        initial.set("F2", jvm);
+        initial.set("D1", initial.get("Q15"));
+        initial.set("D2", initial.get("Q15"));
+        content = MAPPER.writeValueAsString(initial);
+        assertEquals(UNVERIFIED, reviewer.review(POLICY, files).status());
+        assertEquals(2, firstRequest.at("/format/properties/D2/properties/file/enum/0").asInt());
+        initial.set("D2", jvm);
+        content = MAPPER.writeValueAsString(initial);
+        assertEquals(APPROVED, reviewer.review(POLICY, files).status());
+    }
+
+    @Test
     void catalogueIsTrustedAndSourceIsOnlyUserData() throws Exception {
         assertEquals(APPROVED, reviewer.review(POLICY, PATCHES).status());
         assertEquals("system", firstRequest.at("/messages/0/role").asString());

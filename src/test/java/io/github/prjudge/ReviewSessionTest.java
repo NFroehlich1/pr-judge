@@ -64,6 +64,25 @@ class ReviewSessionTest {
     }
 
     @Test
+    void manualReportsNeedAnIndependentComparisonPerManifest() {
+        var files = List.of("web/package.json", "server/pom.xml", "README.md");
+        var plan = new ReviewPlan(41, 7, BASE, HEAD, files, POLICY);
+        var review = new ReviewSession(plan);
+        assertEquals(UNVERIFIED, review.evaluate(approval(plan)).status());
+        var template = MAPPER.readTree(review.template()).path("changes");
+        assertEquals(2, template.size());
+        var changes = new ArrayList<Change>();
+        for (var entry : template) {
+            var paths = entry.path("files").valueStream().map(node -> node.asString()).toList();
+            var observations = passingRows(true);
+            observations.put("Q15", new Observation("2", "Compared " + paths.getFirst(), ""));
+            changes.add(new Change(paths, observations));
+        }
+        var separate = new ReviewReport(review.key(), changes, Map.of());
+        assertEquals(APPROVED, review.evaluate(MAPPER.writeValueAsString(separate)).status());
+    }
+
+    @Test
     void everyChangedFileNeedsAnAssessment() {
         var plan = new ReviewPlan(41, 7, BASE, HEAD, List.of("src/App.java", "config.yml"), POLICY);
         var judge = new ReviewJudge();

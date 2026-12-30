@@ -32,6 +32,22 @@
       "expected": "CHANGES_REQUIRED"
     },
     {
+      "name": "A later missing web risk cannot hide an earlier defect",
+      "patch": {
+        "plannedChanges": ["A", "B"],
+        "changes": {"A": {"scores": {"Q01": 0}}, "B": {"web": true, "risks": {"A09": "missing"}}}
+      },
+      "expected": "FAILED"
+    },
+    {
+      "name": "Each independent dependency change needs a comparison",
+      "patch": {
+        "plannedChanges": ["A", "B"],
+        "changes": {"B": {"scores": {"Q15": "missing"}}}
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
       "name": "All baselines verified",
       "patch": {},
       "expected": "APPROVED"

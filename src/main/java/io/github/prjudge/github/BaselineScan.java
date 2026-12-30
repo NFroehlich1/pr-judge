@@ -135,7 +135,7 @@ public final class BaselineScan {
         }, context);
         if (!current(checkout, commit)) return stale();
         var snapshot = context.snapshot(commit);
-        if (snapshot == null) return result;
+        if (snapshot == null || context.incompleteResponse()) return result;
         var report = new Report(index, reviewer.engine(), files.exclusions(), snapshot,
                 context.observations(), context.usage(), result);
         byte[] encoded = MAPPER.writeValueAsBytes(report);

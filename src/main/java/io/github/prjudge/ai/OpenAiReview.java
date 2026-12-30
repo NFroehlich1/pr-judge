@@ -30,7 +30,7 @@ import static io.github.prjudge.Json.MAPPER;
 /** Preflight the entire plan before paying for any generation. No tools or redirects. */
 public final class OpenAiReview implements DiffReview.BaselineProvider {
     public static final String MODEL = "gpt-6.3-astra";
-    public static final ProviderProfile PROFILE = new ProviderProfile("diff-v11/" + MODEL,
+    public static final ProviderProfile PROFILE = new ProviderProfile("diff-v12/" + MODEL,
             ProviderProfile.Boundary.PUBLIC_REPOSITORIES, ProviderProfile.Retry.PUBLICATION_ONLY,
             ProviderProfile.History.REVISION_STORE);
     private static final URI RESPONSES = URI.create("https://api.openai.com/v1/responses");
@@ -174,7 +174,7 @@ public final class OpenAiReview implements DiffReview.BaselineProvider {
                                        DiffReview.RevisionCheck revision, ReviewContext context)
             throws IOException, InterruptedException {
         var checks = context.checks(files);
-        var required = new ArrayList<>(ReviewBatch.primaryIds(primaryRows(rows), files.size()));
+        var required = new ArrayList<>(ReviewBatch.primaryIds(primaryRows(rows), files));
         required.addAll(checks.keySet());
         String inventory = inventory(all, files);
         // Reuse is limited to an identical full batch with a separate fresh interaction review.
@@ -200,7 +200,7 @@ public final class OpenAiReview implements DiffReview.BaselineProvider {
                 if (answer == null) throw new DiffReview.ModelError("Missing previous finding assessment.");
                 context.recheck(entry.getValue(), answer, files);
             }
-            if (eligible) context.remember(key, notes, files.size());
+            if (eligible && notes.keySet().containsAll(required)) context.remember(key, notes, files);
             return notes;
         });
     }

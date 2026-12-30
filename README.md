@@ -36,6 +36,8 @@ java -jar "$JUDGE" evaluate examples/plan.json target/template.json
 
 Expect **`UNVERIFIED` and exit code 2**. The template contains no evidence, so it cannot pass. These commands never post to GitHub.
 
+When a plan includes multiple dependency files, the template creates a separate change for each one. Review each Q15 comparison independently. Move other files to the change they support, keeping every file covered. Regenerate templates created by earlier evaluator versions.
+
 ### Review staged changes with Ollama
 
 Start Ollama locally on port 11434 and install the model used by the local adapter.
@@ -133,6 +135,8 @@ flowchart TD
 ### What counts as evidence
 
 Each text file needs a citation in a primary review. When a request contains several files, both adapters ask for a separate correctness assessment of each one. The local file number must match the requested file. For example, 147 answers about a controller leave an uncited billing change unverified. A citation establishes which file the reviewer addressed. It cannot prove the reviewer understood every line.
+
+In a multi-file request, F2 covers file 2 under Q01. If file 2 is a dependency manifest, D2 also compares its dependencies under Q15. Both rows must cite file 2. A conflicting finding stays open on the assigned file until a later review verifies a fix there. Missing answers remain visible alongside confirmed findings.
 
 PR Judge combines the primary observations into one assessment of the diff. A separate interaction review can flag a defect, a suggested change or missing evidence. If it finds no relevant interaction between a dependency update and a caller, Q15 keeps the primary dependency assessment. A passing interaction cannot supply a missing dependency comparison.
 

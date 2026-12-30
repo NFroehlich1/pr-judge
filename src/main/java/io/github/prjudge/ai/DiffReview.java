@@ -49,7 +49,7 @@ public final class DiffReview {
     @FunctionalInterface
     public interface Model extends Provider {
         default List<ReviewBatch> prepare(List<Patch> patches, List<String> rows, RevisionCheck revision, ReviewContext context) {
-            var ids = ReviewBatch.primaryIds(rows, patches.size());
+            var ids = ReviewBatch.primaryIds(rows, patches);
             return List.of(ReviewBatch.files(patches, () -> inspect(patches, ids)));
         }
 
@@ -198,7 +198,7 @@ public final class DiffReview {
                 return new Result(UNVERIFIED, "Baseline needs " + batches.size() + " generations. No generation started.");
             }
             var feedback = new Feedback(source, new DiffAssessment(policy));
-            var answers = collectAnswers(batches, ids, feedback.paths(), revision);
+            var answers = collectAnswers(batches, ids, feedback.paths(), revision, context);
             if (batches.size() > 1) model.resolveGaps(source, batches, answers, revision, context);
             return decide(policy, patches, feedback, context, batches, answers);
         } catch (ReviewBatch.Limit limit) {
@@ -213,25 +213,16 @@ public final class DiffReview {
     }
 
     private List<Map<String, Note>> collectAnswers(List<ReviewBatch> batches, List<String> ids,
-                                                   List<String> paths, RevisionCheck revision)
+                                                   List<String> paths, RevisionCheck revision, ReviewContext context)
             throws IOException, InterruptedException {
         var primary = model.primaryRows(ids);
-        var interactions = Set.copyOf(ids);
         var answers = new ArrayList<Map<String, Note>>();
         for (var batch : batches) {
             if (Thread.interrupted()) throw new InterruptedException();
             revision.verify();
             var notes = batch.request().run();
-            // Missing F rows are reported against the affected paths while keeping any confirmed defects.
-            var criteria = batch.crossCheck() ? interactions : primary;
-            var allowed = batch.crossCheck() ? interactions : Set.copyOf(ReviewBatch.primaryIds(primary, batch.patches().size()));
-            if (!allowed.containsAll(notes.keySet()) || !notes.keySet().containsAll(criteria)) {
-                throw new ReviewBatch.Limit("Incomplete criterion coverage in review batch " + (answers.size() + 1));
-            }
-            if (notes.values().stream().anyMatch(note -> note.file() > batch.patches().size())) {
-                throw new IllegalArgumentException("Unknown batch file");
-            }
-            answers.add(batch.globalReferences(notes, paths));
+            var required = batch.crossCheck() ? ids : ReviewBatch.primaryIds(primary, batch.patches());
+            answers.add(batch.globalReferences(notes, required, paths, answers.size() + 1, context));
         }
         return answers;
     }

@@ -325,6 +325,7 @@ class OpenAiReviewTest {
         var split = review.review(POLICY, files);
         assertEquals(APPROVED, split.status());
         assertTrue(split.summary().contains("| Q15 | Dependency Management | 🟢 2 |"));
+        notes.put("D1", observation("PASS", 1, ""));
         assertEquals(APPROVED, review.review(POLICY, files).status());
     }
 
@@ -675,6 +676,90 @@ class OpenAiReviewTest {
         assertTrue(result.summary().contains("| Q03 | Human Readability | 🔴 0 |"));
         assertTrue(result.summary().contains("Q03.15 · Predictability"));
         assertEquals(147, context.observations().size());
+    }
+
+    @Test
+    void changingTheWrongFileCannotResolveAConflictingFinding() throws Exception {
+        var banner = new Patch("Banner.java", "+return 42;");
+        var billing = new Patch("Billing.java", "+return amount;");
+        var first = new ReviewContext();
+        notes.put("F2", observation("DEFECT", 1, "Include tax."));
+        var result = review.review(POLICY, List.of(banner, billing), () -> {}, first);
+        assertEquals(FAILED, result.status());
+        var saved = first.snapshot(io.github.prjudge.Samples.HEAD);
+        assertEquals("Billing.java", saved.open().getFirst().path());
+        assertTrue(result.summary().contains("Conflicting file reference"));
+        assertTrue(first.observations().stream().noneMatch(row ->
+                row.component().equals("Banner.java") && row.result().finding()));
+
+        notes.remove("F2");
+        notes.put("R1", observation("PASS", 1, ""));
+        var unrelated = new ReviewContext(saved, "");
+        var other = new Patch("Banner.java", "+return 43;");
+        var stillOpen = review.review(POLICY, List.of(other, billing), () -> {}, unrelated);
+        assertEquals(FAILED, stillOpen.status());
+        assertTrue(unrelated.resolutions().isEmpty());
+        assertTrue(stillOpen.summary().contains("Billing.java"));
+
+        notes.put("R1", observation("PASS", 2, ""));
+        var repaired = new ReviewContext(saved, "");
+        var fixed = new Patch("Billing.java", "+return amount + tax;");
+        assertEquals(APPROVED, review.review(POLICY, List.of(banner, fixed), () -> {}, repaired).status());
+        assertEquals(1, repaired.resolutions().size());
+    }
+
+    @Test
+    void separateSingleManifestBatchesRetainTheirOwnComparisons() throws Exception {
+        var files = List.of(new Patch("package.json", "+ui"), new Patch("pom.xml", "+jvm"));
+        tokenCountOverflows = 1;
+        replies.addAll(List.of(notes, notes, interactions()));
+        assertEquals(APPROVED, review.review(POLICY, files).status());
+        assertEquals(3, generations.size());
+    }
+
+    @Test
+    void eachManifestNeedsItsOwnDependencyComparison() throws Exception {
+        var files = List.of(new Patch("web/package.json", "+ui"), new Patch("server/pom.xml", "+jvm"));
+        var onlyWeb = review.review(POLICY, files);
+        assertEquals(UNVERIFIED, onlyWeb.status());
+        assertTrue(onlyWeb.summary().contains("server/pom.xml"));
+        var schema = generated.at("/text/format/schema");
+        for (String id : List.of("F2", "D2")) {
+            String reference = schema.at("/properties/" + id + "/$ref").asString();
+            var allowed = schema.at(reference.substring(1)).at("/properties/file/enum");
+            assertEquals(1, allowed.size());
+            assertEquals(2, allowed.get(0).asInt());
+        }
+        notes.put("D1", observation("PASS", 1, ""));
+        notes.put("D2", observation("PASS", 1, ""));
+        assertEquals(UNVERIFIED, review.review(POLICY, files).status());
+        notes.put("D2", observation("PASS", 2, ""));
+        assertEquals(APPROVED, review.review(POLICY, files).status());
+        notes.put("D2", observation("DEFECT", 2, "Fix the JVM dependency."));
+        var failure = review.review(POLICY, files);
+        assertEquals(FAILED, failure.status());
+        assertTrue(failure.summary().contains("Q15 · Dependency Management · server/pom.xml"));
+        notes.put("D2", observation("PASS", 2, ""));
+        notes.replaceAll((id, row) -> id.startsWith("Q15.") ? observation("UNRELATED", 0, "") : row);
+        assertEquals(UNVERIFIED, review.review(POLICY, files).status());
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"DEFECT,FAILED", "IMPROVEMENT,CHANGES_REQUIRED"})
+    void missingLaterRiskPreservesEarlierFinding(String verdict, io.github.prjudge.domain.ReviewStatus status)
+            throws Exception {
+        var first = new LinkedHashMap<>(notes);
+        first.put("Q01.01", observation(verdict, 1, "Include tax."));
+        var partial = new LinkedHashMap<>(notes);
+        partial.remove("A09");
+        replies.addAll(List.of(first, partial, interactions()));
+        var context = new ReviewContext();
+        var result = review.review(POLICY, largePullRequest(), () -> {}, context);
+        assertEquals(status, result.status());
+        assertTrue(result.summary().contains("Include tax."));
+        assertTrue(result.summary().contains("Missing A09 in review batch 2"));
+        assertTrue(context.reusableBatches().isEmpty());
+        assertEquals(1, context.snapshot(io.github.prjudge.Samples.HEAD).open().size());
     }
 
     @Test
