@@ -1,0 +1,452 @@
+{
+  "version": 1,
+  "baseline": {
+    "activeKey": "revision-1",
+    "runKey": "revision-1",
+    "activeAttempt": 1,
+    "runAttempt": 1,
+    "phase": "COMPLETE",
+    "allFilesCovered": true,
+    "openImprovement": false,
+    "plannedChanges": [
+      "A"
+    ],
+    "changes": {
+      "A": {
+        "web": false,
+        "scores": {},
+        "risks": {},
+        "approvedExclusions": {}
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "Unrelated documentation cannot close a timer defect",
+      "patch": {"changes": {"A": {"scores": {"Q10": 0}}}},
+      "expected": "FAILED"
+    },
+    {
+      "name": "An unresolved finding follows the renamed component",
+      "patch": {"openImprovement": true},
+      "expected": "CHANGES_REQUIRED"
+    },
+    {
+      "name": "All baselines verified",
+      "patch": {},
+      "expected": "APPROVED"
+    },
+    {
+      "name": "Verified additional challenge",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q03": 3
+            }
+          }
+        }
+      },
+      "expected": "APPROVED"
+    },
+    {
+      "name": "A matching helper introduced on the new base makes the second implementation redundant",
+      "patch": {
+        "changes": {
+          "A": { "scores": { "Q07": 1 } }
+        }
+      },
+      "expected": "CHANGES_REQUIRED"
+    },
+    {
+      "name": "A confirmed duplicate dependency still blocks a smaller binary",
+      "patch": {
+        "changes": {
+          "A": { "scores": { "Q11": 3, "Q15": 1 } }
+        }
+      },
+      "expected": "CHANGES_REQUIRED"
+    },
+    {
+      "name": "A claimed need for a dependency lacks an independent comparison",
+      "patch": {
+        "changes": {
+          "A": { "scores": { "Q15": "?" } }
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "Individual budgets passed but the combined revision has no measurement",
+      "patch": {
+        "changes": {
+          "A": { "scores": { "Q11": "?" } }
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "The combined build breaches one target limit despite a saving elsewhere",
+      "patch": {
+        "plannedChanges": ["A", "B"],
+        "changes": {
+          "A": { "scores": { "Q11": 3 } },
+          "B": { "scores": { "Q11": 0 } }
+        }
+      },
+      "expected": "FAILED"
+    },
+    {
+      "name": "An isolated test dependency passes review with device costs excluded",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": { "Q11": "N/A", "Q15": 2 },
+            "approvedExclusions": {
+              "Q11": "The test fixture is absent from the deployed build and no build budget applies."
+            }
+          }
+        }
+      },
+      "expected": "APPROVED"
+    },
+    {
+      "name": "One yellow among fifteen excellent categories",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q01": 3,
+              "Q02": 3,
+              "Q03": 1,
+              "Q04": 3,
+              "Q05": 3,
+              "Q06": 3,
+              "Q07": 3,
+              "Q08": 3,
+              "Q09": 3,
+              "Q10": 3,
+              "Q11": 3,
+              "Q12": 3,
+              "Q13": 3,
+              "Q14": 3,
+              "Q15": 3,
+              "Q16": 3
+            }
+          }
+        }
+      },
+      "expected": "CHANGES_REQUIRED"
+    },
+    {
+      "name": "Failure outweighs a gap and an improvement",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q01": 0,
+              "Q02": 1,
+              "Q03": "?"
+            }
+          }
+        }
+      },
+      "expected": "FAILED"
+    },
+    {
+      "name": "A missing category cannot pass",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q16": "missing"
+            }
+          }
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "A skipped browser test remains open",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q12": "?"
+            }
+          }
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "A documented exclusion on a wording change",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q11": "N/A"
+            },
+            "approvedExclusions": {
+              "Q11": "Only the contributor guide spelling changed."
+            }
+          }
+        }
+      },
+      "expected": "APPROVED"
+    },
+    {
+      "name": "A blanket exclusion has no applicable checks",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q01": "N/A",
+              "Q02": "N/A",
+              "Q03": "N/A",
+              "Q04": "N/A",
+              "Q05": "N/A",
+              "Q06": "N/A",
+              "Q07": "N/A",
+              "Q08": "N/A",
+              "Q09": "N/A",
+              "Q10": "N/A",
+              "Q11": "N/A",
+              "Q12": "N/A",
+              "Q13": "N/A",
+              "Q14": "N/A",
+              "Q15": "N/A",
+              "Q16": "N/A"
+            },
+            "approvedExclusions": {
+              "Q01": "Synthetic approved exclusion.",
+              "Q02": "Synthetic approved exclusion.",
+              "Q03": "Synthetic approved exclusion.",
+              "Q04": "Synthetic approved exclusion.",
+              "Q05": "Synthetic approved exclusion.",
+              "Q06": "Synthetic approved exclusion.",
+              "Q07": "Synthetic approved exclusion.",
+              "Q08": "Synthetic approved exclusion.",
+              "Q09": "Synthetic approved exclusion.",
+              "Q10": "Synthetic approved exclusion.",
+              "Q11": "Synthetic approved exclusion.",
+              "Q12": "Synthetic approved exclusion.",
+              "Q13": "Synthetic approved exclusion.",
+              "Q14": "Synthetic approved exclusion.",
+              "Q15": "Synthetic approved exclusion.",
+              "Q16": "Synthetic approved exclusion."
+            }
+          }
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "A claimed exclusion has no scope reason",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q11": "N/A"
+            }
+          }
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "A complete web review passes",
+      "patch": {
+        "changes": {
+          "A": {
+            "web": true,
+            "risks": {}
+          }
+        }
+      },
+      "expected": "APPROVED"
+    },
+    {
+      "name": "Missing OWASP evidence blocks green Q09",
+      "patch": {
+        "changes": {
+          "A": {
+            "web": true,
+            "risks": {
+              "A09": "missing"
+            }
+          }
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "A failed owner check overrides a claimed pass",
+      "patch": {
+        "changes": {
+          "A": {
+            "web": true,
+            "risks": {
+              "A01": 0,
+              "A09": "?"
+            }
+          }
+        }
+      },
+      "expected": "FAILED"
+    },
+    {
+      "name": "A partial dependency review blocks release",
+      "patch": {
+        "changes": {
+          "A": {
+            "web": true,
+            "risks": {
+              "A03": 1
+            }
+          }
+        }
+      },
+      "expected": "CHANGES_REQUIRED"
+    },
+    {
+      "name": "A second change cannot hide behind the first",
+      "patch": {
+        "plannedChanges": [
+          "A",
+          "B"
+        ],
+        "changes": {
+          "B": {
+            "scores": {
+              "Q13": 1
+            }
+          }
+        }
+      },
+      "expected": "CHANGES_REQUIRED"
+    },
+    {
+      "name": "Planned change without a report",
+      "patch": {
+        "plannedChanges": [
+          "A",
+          "B"
+        ]
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "An empty review cannot pass",
+      "patch": {
+        "plannedChanges": [],
+        "changes": {
+          "A": null
+        }
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "Unmapped files require review",
+      "patch": {
+        "allFilesCovered": false
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
+      "name": "A confirmed improvement is still open",
+      "patch": {
+        "openImprovement": true
+      },
+      "expected": "CHANGES_REQUIRED"
+    },
+    {
+      "name": "A queued attempt cannot approve",
+      "patch": {
+        "phase": "QUEUED"
+      },
+      "expected": "PENDING"
+    },
+    {
+      "name": "An unfinished attempt cannot approve",
+      "patch": {
+        "phase": "EXECUTING"
+      },
+      "expected": "RUNNING"
+    },
+    {
+      "name": "An explicit cancellation stops the gate",
+      "patch": {
+        "phase": "CANCELLED"
+      },
+      "expected": "CANCELLED"
+    },
+    {
+      "name": "Evaluator timeout",
+      "patch": {
+        "phase": "ERROR"
+      },
+      "expected": "ERROR"
+    },
+    {
+      "name": "Old result after a new commit",
+      "patch": {
+        "activeKey": "revision-2"
+      },
+      "expected": "STALE"
+    },
+    {
+      "name": "Superseded attempt on the same commit",
+      "patch": {
+        "activeAttempt": 2
+      },
+      "expected": "STALE"
+    },
+    {
+      "name": "Unexpected phase fails closed",
+      "patch": {
+        "phase": "UNKNOWN"
+      },
+      "expected": "ERROR"
+    },
+    {
+      "name": "Unknown score is rejected",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q03": "PASS!"
+            }
+          }
+        }
+      },
+      "expected": "ERROR"
+    },
+    {
+      "name": "Unknown category is rejected",
+      "patch": {
+        "changes": {
+          "A": {
+            "scores": {
+              "Q17": 2
+            }
+          }
+        }
+      },
+      "expected": "ERROR"
+    },
+    {
+      "name": "Unknown change is rejected",
+      "patch": {
+        "changes": {
+          "B": {
+            "scores": {
+              "Q13": 3
+            }
+          }
+        }
+      },
+      "expected": "ERROR"
+    }
+  ]
+}

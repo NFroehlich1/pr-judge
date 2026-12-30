@@ -1,0 +1,137 @@
+Q01.01 Expected Behaviour
+Q01.02 Side Effects
+Q01.03 Invariants
+Q01.04 Boundary Behaviour
+Q01.05 State Transitions
+Q01.06 Selection & Ordering
+Q01.07 Time Semantics
+Q01.08 End-to-End Outcome
+Q02.01 Time Complexity
+Q02.02 Space Complexity
+Q02.03 Data Structure Selection
+Q02.04 Redundant Computation
+Q02.05 Scalability
+Q02.06 Alternative Solutions
+Q02.07 Worst Case
+Q02.08 Trade-offs
+Q02.09 Work per Operation
+Q03.01 Intent Clarity
+Q03.02 Cognitive Complexity
+Q03.03 Magic Values
+Q03.04 Intermediate Variables
+Q03.05 Control Flow
+Q03.06 Abstraction Consistency
+Q03.07 Unit Clarity
+Q03.08 Comment Quality
+Q03.09 Beginner Comprehension
+Q03.10 Local Reasoning
+Q03.11 Explicitness of Behaviour
+Q03.12 Code Structure & Visual Clarity
+Q03.13 Unnecessary Complexity
+Q03.14 Information Density
+Q03.15 Predictability
+Q04.01 Domain Vocabulary
+Q04.02 Operation Names
+Q04.03 Parameters & Results
+Q04.04 Intent-Revealing Names
+Q04.05 Semantic Accuracy
+Q04.06 Naming Consistency
+Q04.07 Meaningful Distinctions
+Q04.08 Boolean Naming
+Q04.09 Abbreviation Clarity
+Q04.10 Naming Scope
+Q04.11 Language Conventions
+Q04.12 Semantic Redundancy
+Q05.01 Single Responsibility
+Q05.02 Encapsulation
+Q05.03 Separation of Concerns
+Q05.04 Cohesion
+Q05.05 Coupling
+Q05.06 Dependency Direction
+Q05.07 Domain Modelling
+Q05.08 Appropriate Abstraction
+Q05.09 Language Idioms
+Q05.10 Public Surface
+Q06.01 Change Locality
+Q06.02 Safe Evolution
+Q06.03 Scope
+Q06.04 Superseded Paths
+Q06.05 Configuration Ownership
+Q06.06 Stable Identifiers
+Q06.07 Change Isolation
+Q07.01 Rule Ownership
+Q07.02 Existing Building Blocks
+Q07.03 Independent Expectations
+Q07.04 Equivalent Behaviour
+Q07.05 Parallel Changes
+Q07.06 Appropriate Sharing
+Q08.01 Boundaries
+Q08.02 Failure Semantics
+Q08.03 State After Failure
+Q08.04 Failure Propagation
+Q08.05 Recovery Guidance
+Q08.06 Cleanup Failures
+Q08.07 Partial Results
+Q09.01 Trust & Permissions
+Q09.02 Data Exposure
+Q09.03 Isolation
+Q09.04 Web Application Risks
+Q09.05 Data Minimisation
+Q09.06 Retention & Deletion
+Q09.07 Trust Boundaries
+Q10.01 Repetition
+Q10.02 Concurrency
+Q10.03 Recovery
+Q10.04 Retry Policy
+Q10.05 Cancellation
+Q10.06 Clock Behaviour
+Q10.07 Backpressure
+Q10.08 Degraded Operation
+Q10.09 Restart Safety
+Q11.01 Workload & Budget
+Q11.02 Resource Use
+Q11.03 Measurement Quality
+Q11.04 Cumulative Cost
+Q11.05 Tail Latency
+Q11.06 Useful Throughput
+Q11.07 Sustained Load
+Q11.08 Startup & Energy
+Q12.01 Observable Assertions
+Q12.02 Fault Detection
+Q12.03 Isolation
+Q12.04 Coverage of the Actual Path
+Q12.05 Deterministic Synchronisation
+Q12.06 Test Double Fidelity
+Q12.07 Scenario Clarity
+Q12.08 Failure Diagnostics
+Q12.09 Appropriate Test Level
+Q13.01 Existing Consumers
+Q13.02 Stored Data
+Q13.03 Deployment
+Q13.04 Interface Contracts
+Q13.05 Platform Support
+Q13.06 Configuration Compatibility
+Q13.07 Deprecation & Migration
+Q14.01 Diagnosis
+Q14.02 Measurement Semantics
+Q14.03 Operational Impact
+Q14.04 Correlation
+Q14.05 Alert Actionability
+Q14.06 Recovery Visibility
+Q14.07 Signal Continuity
+Q15.01 Necessity
+Q15.02 Impact
+Q15.03 Reproducibility
+Q15.04 Dependency Graph
+Q15.05 Delivery Cost
+Q15.06 Feature Selection
+Q15.07 Dependency Removal
+Q15.08 Upgrade Path
+Q16.01 Instructions
+Q16.02 User Interaction
+Q16.03 Recovery Guidance
+Q16.04 Examples & Contracts
+Q16.05 Keyboard & Focus
+Q16.06 Accessible Semantics
+Q16.07 Visual Accessibility
+Q16.08 Operational Guidance

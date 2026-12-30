@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Evidence store · PR Judge</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#142841;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+main,header>div{width:min(1130px,94%);margin:auto}header{background:#102539;color:white;padding:20px 0 32px}
+.brand,.row,nav,summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-weight:650}.brand:before{content:"✓";display:grid;place-items:center;background:#89e5cc;color:#102539;border-radius:7px;width:26px;height:26px}
+#repo{margin-left:auto;color:#c1cede;font-size:14px;font-weight:450}
+h1{font-size:clamp(26px,4vw,38px);margin:28px 0 0;letter-spacing:-.04em}#revision{color:#c6d7e5;margin:6px 0 0}
+nav{gap:2px;margin:16px 0 24px;border-bottom:1px solid #ced7e0}button,input,select{font:inherit;color:inherit;padding:10px 14px;border:1px solid #c8d4e1;border-radius:8px;background:white;max-width:100%}
+button,summary{cursor:pointer}button{color:#465b70;border:0;border-radius:0;background:transparent;border-bottom:3px solid transparent;font-weight:600}
+button[aria-pressed=true]{color:#006854;border-color:#00735d}button:hover,summary:hover{background:#eaf4f3}
+:focus-visible{outline:3px solid #2470db;outline-offset:2px}
+h2{font-size:23px;letter-spacing:-.025em;margin:24px 0 4px}
+p{color:#445c71;margin:4px 0 16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px;margin:18px 0}
+.card,details,.notice{border:1px solid #dbe2ea;border-radius:12px;background:white}
+.card{padding:16px 18px}.card strong{display:block;font-size:24px;font-variant-numeric:tabular-nums;letter-spacing:-.025em}
+small,.minor{font-size:13px;color:#50647b}.notice{padding:12px 16px;background:#ecf3ff;border-color:#c3d8f2;margin:15px 0;color:#22436d}
+.row{margin:20px 0 12px}input{flex:1;min-width:170px}
+details{margin:8px 0}summary{padding:15px 18px;list-style:none;border-radius:12px}
+summary::-webkit-details-marker{display:none}summary:before{content:"+";color:#006655;font-weight:700}details[open]>summary:before{content:"−"}
+summary b{flex:1;min-width:125px}summary small{max-width:100%}
+.inner{border-top:1px solid #e4e8ee;padding:18px}
+.tag{display:inline-block;font-size:13px;font-weight:650;padding:4px 10px;border-radius:7px;background:#eaf0f8;color:#33506a}
+.bad{background:#ffe8ed;color:#a11639}.warn{background:#fff0ce;color:#865000}.ok{background:#d6f6ea;color:#00614e}.unknown{background:#e2efff;color:#124c91}
+dl{display:grid;grid-template-columns:174px 1fr;margin:0;gap:9px 12px}dt{color:#536880}dd{margin:0;min-width:0;white-space:pre-line}code{font:13px ui-monospace,monospace}
+footer{margin:30px 0 40px;padding:14px 0;border-top:1px solid #ccd6df;color:#536880;font-size:13px}
+@media(max-width:610px){dl{grid-template-columns:1fr;gap:2px}dd{margin-bottom:10px}summary{padding:12px;gap:8px}button{font-size:14px;padding:10px 6px}nav{display:grid;grid-template-columns:1fr 1fr}.row>*{width:100%}#repo{margin-left:0}.grid{grid-template-columns:1fr 1fr}.card{padding:12px}.card strong{font-size:20px}}
+.graph{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;gap:10px;margin-bottom:18px}
+.graph div{padding:12px;background:#f0f5f9;border-radius:9px;min-width:0}
+.graph .selected{background:#dff5ef;color:#045748}
+.graph a{display:block;font-size:14px;color:#11548a;min-height:28px;padding:5px 0}
+.graph b{display:block;margin-top:4px}
+@media(max-width:650px){.graph{grid-template-columns:1fr}.graph>span{transform:rotate(90deg);justify-self:center}}
+</style>
+<header><div><div class="brand">PR Judge <span id="repo"></span></div><h1>Evidence store</h1><div id="revision"></div></div></header>
+<main>
+<nav aria-label="Report sections">
+<button aria-pressed="true">Review evidence</button>
+<button aria-pressed="false">Repository baseline</button>
+<button aria-pressed="false">Finding history</button>
+<button aria-pressed="false">Review metrics</button>
+</nav>
+<section id="panel"></section>
+<footer>Private snapshot · Read-only · This report cannot approve a merge.</footer>
+</main>
+<script id="data" type="application/json">/*REPORT_DATA*/</script>
+<script>
+'use strict';
+const data = JSON.parse(document.getElementById('data').textContent);
+const {current, baseline, candidate, cache, detection} = data;
+const panel = document.getElementById('panel');
+const short = hash => hash.slice(0, 10);
+const count = value => value.toLocaleString('en-US');
+const percent = (value, total) => total ? (100 * value / total).toFixed(1) + '%' : 'Unknown';
+const basename = path => path.split('/').pop() || 'Review scope';
+const names = {'0':'Defect','1':'Improvement','2':'No finding','?':'Missing evidence','N/A':'Out of scope'};
+const states = {NEW:'New',PERSISTENT:'Persistent',RESOLVED:'Resolved',REGRESSED:'Regressed',LEFT_SCOPE:'Left scope',OPEN:'Open'};
+const tones = {'0':'bad','1':'warn','2':'ok','?':'unknown',REGRESSED:'bad',RESOLVED:'ok',NEW:'warn',PERSISTENT:'warn'};
+document.getElementById('repo').textContent = 'Repository ' + data.repository + '  /  PR #' + data.pr;
+document.getElementById('revision').textContent = short(current.base) + ' → ' + short(current.head) + '   ·   ' + current.reviewer;
+function add(parent, type, text='', css='') {
+  const element = document.createElement(type);
+  element.className = css;
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+function cards(values) {
+  const grid = add(panel,'div','','grid');
+  for (const [name,value,note] of values) {
+    const card = add(grid,'div','','card');
+    add(card,'span',name,'minor');
+    add(card,'strong',value);
+    add(card,'small',note);
+  }
+}
+function fields(parent, values) {
+  const list = add(parent,'dl');
+  for (const [name,value] of Object.entries(values)) {
+    add(list,'dt',name);
+    add(list,'dd',value === '' || value == null ? 'Unavailable' : value);
+  }
+}
+function detail(parent, title, description, badge='', tone='') {
+  const details = add(parent,'details');
+  const summary = add(details,'summary');
+  add(summary,'b',title);
+  add(summary,'small',description);
+  if (badge) add(summary,'span',badge,'tag ' + tone);
+  return add(details,'div','','inner');
+}
+function searchable(rows, placeholder, render, options={}) {
+  const tools = add(panel,'div','','row');
+  const query = add(tools,'input');
+  query.type = 'search';
+  query.placeholder = placeholder;
+  query.setAttribute('aria-label',placeholder);
+  const filter = add(tools,'select');
+  filter.setAttribute('aria-label','Filter results');
+  filter.hidden = Object.keys(options).length === 0;
+  add(filter,'option','All results').value = '';
+  for (const [id,text] of Object.entries(options)) add(filter,'option',text).value = id;
+  const counter = add(tools,'span','','minor');
+  counter.setAttribute('role','status');
+  const list = add(panel,'div');
+  function update() {
+    list.replaceChildren();
+    const term = query.value.trim().toLowerCase();
+    const matches = rows.filter(row => (!filter.value || filter.value === row.kind) && row.search.toLowerCase().includes(term));
+    if (term) matches.sort((a,b)=>Number(b.search===query.value)-Number(a.search===query.value));
+    counter.textContent = matches.length + ' of ' + rows.length;
+    if (!matches.length) add(list,'p','No matching records.');
+    for (const row of matches) render(list,row);
+  }
+  query.oninput = filter.onchange = update;
+  update();
+  return path => {
+    query.value = path;
+    filter.value = '';
+    update();
+    const match = list.querySelector('details');
+    if (match) {
+      match.open = true;
+      match.querySelector('summary').focus();
+    }
+  };
+}
+function review() {
+  const tests = current.tests;
+  const imported = !current.recordedAt;
+  if (imported) add(panel,'div','Imported snapshot · Only open findings survived in the earlier format. Missing checks have no inferred score.','notice');
+  if (!imported && !current.complete) add(panel,'div','Partial record · Check #'+current.checkId+' has no complete batch history. Only available observations are shown.','notice');
+  const causes = new Set(current.findings.filter(f=>!['RESOLVED','LEFT_SCOPE'].includes(f.state))
+    .map(f=>JSON.stringify([f.issue.path, f.issue.note.cause || f.issue.note.evidence])));
+  cards([
+    ['Review status',imported?'Partial history':current.status.replaceAll('_',' '),current.recordedAt || 'Original verdict unavailable'],
+    ['Text patches',Object.keys(current.patchHashes).length,'Recorded in this snapshot'],
+    ['Open causes',current.complete || current.findings.length || imported ? causes.size : 'Unknown',current.findings.length + ' history entries'],
+    ['Tests passed',tests ? count(tests.passed) : 'Unknown',tests ? tests.failed+' failed · '+tests.skipped+' skipped' : 'No matching operator record']
+  ]);
+  const validity = detail(panel,'Validity conditions','Scope and version identifiers');
+  fields(validity,{'Match required':data.validity.join(' · '),'Context hash':data.version,'Reviewer version':current.reviewer,
+    'Policy version':current.policyVersion,'Test evidence':current.testKey.slice(1) || 'No archived binding','Patch coverage':current.complete?'Complete text diff':'Incomplete or historical record'});
+  add(panel,'h2','Review observations');
+  const criteria = new Set(current.observations.map(row => row.criterion));
+  const gaps = current.observations.filter(row => row.result.score === '?').length;
+  add(panel,'p',criteria.size+' distinct review IDs · '+gaps+' unanswered observations. Expand a row to inspect its evidence.');
+  const rows = current.observations.map(row => ({...row,kind:row.result.score,
+    search:[row.criterion,data.categories[row.criterion],row.component,row.result.evidence,row.result.cause].join(' ')}));
+  searchable(rows,'Search by criterion, file or cause',(parent,row)=>{
+    const {component,criterion,result} = row;
+    const card = detail(parent,criterion+' · '+data.categories[criterion],basename(component),names[result.score],tones[result.score]);
+    fields(card,{'Component ID':component || 'Review scope','Verification method':row.method,
+      'Observation':result.evidence,...(result.fix ? {'Next step':result.fix}:{}),...(result.cause?{'Cause ID':result.cause}:{}),
+      'Source hash':candidate.fileHashes[component] || 'No matching head blob','Edit hash':current.patchHashes[component],
+      'Head graph hash':candidate.dependencyHash,'Reviewer':current.reviewer,'Valid for':current.head});
+  },names);
+}
+function repository() {
+  add(panel,'h2','Repository baseline');
+  add(panel,'p','Committed Git objects only. The dependency graph infers Java type references and relative JavaScript imports. Dynamic links may be missing.');
+  const files = Object.keys(baseline.fileHashes).sort();
+  const entries = Object.entries(baseline.dependencies);
+  cards([['Base commit',short(baseline.commit),'Repository baseline'],['Files',files.length,'Tracked entries'],
+    ['Indexed sources',entries.length,'Java and JavaScript'],['References',entries.reduce((n,[,v])=>n+v.length,0),'Inferred links']]);
+  fields(detail(panel,'Baseline identity','Commit and policy'),{'Commit SHA':baseline.commit,'Policy version':baseline.policyVersion,'Dependency hash':baseline.dependencyHash,'Candidate SHA':candidate.commit});
+  const callers = new Map();
+  for(const [source,targets] of entries) for(const target of targets) {
+    if(!callers.has(target)) callers.set(target,[]);
+    callers.get(target).push(source);
+  }
+  const rows = [...new Set(files.concat(Object.keys(candidate.fileHashes)))].sort().map(path=>{
+    const before=baseline.fileHashes[path], after=candidate.fileHashes[path];
+    const kind = !before ? 'added' : !after ? 'deleted' : before===after ? 'same' : 'changed';
+    return {path,kind,search:path};
+  });
+  const labels = {added:'Added',changed:'Changed',deleted:'Deleted',same:'Same blob'};
+  const showPath = searchable(rows,'Search files and inspect dependencies',(parent,{path,kind})=>{
+    const card = detail(parent,basename(path),path.split('/').slice(0,-1).join('/'),labels[kind]);
+    if (baseline.dependencies[path]) {
+      const graph = add(card,'div','','graph');
+      function neighbours(title, paths) {
+        const group = add(graph,'div');
+        add(group,'small',title);
+        if (!paths.length) add(group,'b','None indexed');
+        for (const file of paths) {
+          const link = add(group,'a',basename(file));
+          link.href='#panel';
+          link.setAttribute('aria-label',file);
+          link.onclick = event => { event.preventDefault(); showPath(file); };
+        }
+      }
+      neighbours('Referenced by',callers.get(path) || []);
+      add(graph,'span','→');
+      const center=add(graph,'div','','selected');
+      add(center,'small','Baseline component');
+      add(center,'b',basename(path));
+      add(graph,'span','→');
+      neighbours('References',baseline.dependencies[path]);
+    }
+    fields(card,{'Path':path,'Base blob':baseline.fileHashes[path],'Head blob':candidate.fileHashes[path],
+
+      'Head references':candidate.dependencies[path]?.join('\n') || 'None indexed'});
+  },labels);
+}
+function history() {
+  add(panel,'h2','Finding history');
+  add(panel,'p','Transitions are tracked per path, criterion and cause. A finding that leaves the diff is not automatically resolved.');
+  const runs = data.history.slice().reverse();
+  if (!current.recordedAt) runs.unshift(current);
+  const rows = runs.flatMap(run=>run.findings.map(f=>({...f,run,kind:f.state,
+    search:[f.issue.category,f.issue.path,f.issue.note.cause,f.issue.note.evidence,run.head].join(' ')})));
+  searchable(rows,'Search by commit, criterion or cause',(parent,{issue,state,explanation,run})=>{
+    const card=detail(parent,issue.category+' · '+basename(issue.path),short(run.head),states[state],tones[state]);
+    fields(card,{'Component':issue.path,'Observed':issue.note.evidence,'Cause':issue.note.cause,
+      'Transition':explanation || states[state],'Recorded':run.recordedAt || 'Imported','Fix':issue.note.fix,'Head':run.head,'Base':run.base,'Reviewer':run.reviewer});
+  },states);
+}
+function usage(run) {
+  if (!run.usage.length || run.usage.some(v=>v.inputTokens<=0 || v.outputTokens<0)) return null;
+  return run.usage.reduce((a,v)=>({input:a.input+v.inputTokens,output:a.output+v.outputTokens}),{input:0,output:0});
+}
+function metrics() {
+  add(panel,'h2','Review metrics');
+  const tokens=usage(current);
+  const n=cache.hits+cache.misses;
+  cards([['Tokens reported',tokens ? count(tokens.input+tokens.output) : 'Unknown',tokens ? count(tokens.input)+' input · '+count(tokens.output)+' output':'No complete usage record'],
+    ['Duration',current.durationMillis===null?'Unknown':count(current.durationMillis)+' ms',current.complete ? 'Review to revision check' : 'Reported check duration'],
+    ['Cache hit rate',percent(cache.hits,n),cache.hits+' completed matches / '+n+' PR lookups'],
+    ['Detection recall',detection ? percent(detection.matches,detection.expected):'Unknown',detection ? 'Precision '+percent(detection.matches,detection.detected):'No verified comparison']]);
+  const reused = current.observations.filter(row => row.method === 'Reused patch inspection').length;
+  const reviewed = current.observations.filter(row => row.method === 'Patch inspection').length;
+  const interaction = current.observations.filter(row => row.method === 'Cross-component inspection').length;
+  add(panel,'h2','Review coverage');
+  cards([['Fresh observations',count(reviewed),'Full patches'],
+    ['Reused observations',count(reused),percent(reused,reviewed+reused)+' of primary observations'],
+    ['Interaction checks',count(interaction),'Cross-component observations'],
+    ['Model responses',current.usage.length || 'Unknown','Recorded generations']]);
+  add(panel,'p','Cache hits count duplicate polls. Reuse counts observations, not tokens saved.');
+  add(panel,'h2','Detection quality');
+  if (detection) {
+    cards([['Matched',count(detection.matches),'Matches the reference set'],
+      ['Missed',count(detection.expected-detection.matches),'Expected findings without a match'],
+      ['Additional',count(detection.detected-detection.matches),'Detected findings outside the reference set'],
+      ['Precision',percent(detection.matches,detection.detected),'Matched / detected']]);
+  } else {
+    add(panel,'p','A complete review and independent reference labels for this exact context are required.');
+  }
+  add(panel,'h2','Recorded runs');
+  if (!data.history.length) add(panel,'p','No timed runs in this archive. Tracking starts with the first instrumented review.');
+  for (const run of data.history.slice().reverse()) {
+    const total = usage(run);
+    const card = detail(panel,short(run.head)+' · '+run.status,run.recordedAt);
+    fields(card,{'Check ID':String(run.checkId),'Base':run.base,'Head':run.head,'Reviewer':run.reviewer,'Duration':count(run.durationMillis)+' ms',
+      'Input tokens':total && count(total.input),'Output tokens':total && count(total.output),'Observations':count(run.observations.length),
+      'Findings':count(run.findings.length)});
+    for (const row of run.observations) {
+      const item=detail(card,row.criterion+' · '+data.categories[row.criterion],basename(row.component),names[row.result.score],tones[row.result.score]);
+      fields(item,{'Component':row.component || 'Review scope','Method':row.method,'Observation':row.result.evidence,
+        'Recommendation':row.result.fix,'Edit hash':run.patchHashes[row.component]});
+    }
+  }
+}
+const views=[review,repository,history,metrics];
+const buttons=Array.from(document.querySelectorAll('nav button'));
+buttons.forEach((button,index)=>button.onclick=()=>{
+  buttons.forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+  panel.replaceChildren();
+  views[index]();
+});
+review();
+</script>
+</html>

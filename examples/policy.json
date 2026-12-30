@@ -1,0 +1,18 @@
+{
+  "41": {
+    "web": true,
+    "budgets": {}
+  },
+  "42": {
+    "web": false,
+    "budgets": {
+      "controller.flash": {
+        "unit": "KiB",
+        "bound": "MAXIMUM",
+        "limit": 256,
+        "release": "v1",
+        "reference": 250
+      }
+    }
+  }
+}
