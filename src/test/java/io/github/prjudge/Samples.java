@@ -3,6 +3,9 @@ package io.github.prjudge;
 import io.github.prjudge.domain.*;
 import io.github.prjudge.domain.ReviewReport.*;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,5 +35,25 @@ public final class Samples {
         var session = new ReviewSession(plan);
         var change = new Change(plan.files(), passingRows(plan.policy().web()));
         return Json.MAPPER.writeValueAsString(new ReviewReport(session.key(), List.of(change), Map.of()));
+    }
+
+    public static Path committedRepository(Path directory, String file, String content)
+            throws IOException, InterruptedException {
+        Path checkout = Files.createDirectory(directory.resolve("repository"));
+        git(checkout, "init", "-q");
+        Files.writeString(checkout.resolve(file), content);
+        git(checkout, "add", ".");
+        git(checkout, "commit", "-qm", "Initial");
+        return checkout;
+    }
+
+    public static String git(Path checkout, String... args) throws IOException, InterruptedException {
+        var command = new java.util.ArrayList<>(List.of("git", "-c", "user.name=Fixture",
+                "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"));
+        command.addAll(List.of(args));
+        var process = new ProcessBuilder(command).directory(checkout.toFile()).redirectErrorStream(true).start();
+        String result = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        org.junit.jupiter.api.Assertions.assertEquals(0, process.waitFor(), result);
+        return result.strip();
     }
 }

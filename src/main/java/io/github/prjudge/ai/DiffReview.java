@@ -28,6 +28,7 @@ public final class DiffReview {
 
     public interface Provider {
         int maxDiffBytes();
+        default int maxFiles() { return MAX_FILES; }
         boolean external();
 
         default List<String> primaryRows(List<String> categories) {
@@ -123,20 +124,31 @@ public final class DiffReview {
     }
 
     private final Provider model;
+    private final Integer baselineGenerationLimit;
+
+    public static DiffReview baseline(OpenAiReview model, int generationLimit) {
+        if (generationLimit <= 0) throw new IllegalArgumentException("Expected a positive generation limit");
+        return new DiffReview(model.forBaseline(), generationLimit);
+    }
 
     public DiffReview(Model model) {
         this((Provider) model);
     }
 
     public DiffReview(Provider model) {
+        this(model, null);
+    }
+
+    private DiffReview(Provider model, Integer baselineGenerationLimit) {
         this.model = model;
+        this.baselineGenerationLimit = baselineGenerationLimit;
     }
 
     public boolean external() {
         return model.external();
     }
 
-    public static final String EXTERNAL_ENGINE = "diff-v9/" + OpenAiReview.MODEL;
+    public static final String EXTERNAL_ENGINE = "diff-v10/" + OpenAiReview.MODEL;
 
     public String engine() {
         return external() ? EXTERNAL_ENGINE : "diff-v4/" + Ollama.MODEL;
@@ -156,7 +168,9 @@ public final class DiffReview {
 
     public Result review(ReviewPolicy policy, List<Patch> patches, RevisionCheck revision, ReviewContext context)
             throws InterruptedException {
-        if (patches.isEmpty() || patches.size() > MAX_FILES) return new Result(UNVERIFIED, "Provide 1–100 changed files.");
+        if (patches.isEmpty() || patches.size() > model.maxFiles()) {
+            return new Result(UNVERIFIED, "Provide 1–" + model.maxFiles() + " changed files.");
+        }
         var files = patches.stream().map(Patch::file).toList();
         if (Set.copyOf(files).size() != files.size()) return new Result(UNVERIFIED, "Duplicate patch paths.");
         long bytes = patches.stream().mapToLong(Patch::sizeBytes).sum();
@@ -179,6 +193,9 @@ public final class DiffReview {
             context.begin(source);
             var batches = model.prepare(source, ids, revision, context);
             if (!ReviewBatch.covers(source, batches)) return new Result(UNVERIFIED, "Incomplete batch coverage.");
+            if (baselineGenerationLimit != null && batches.size() > baselineGenerationLimit) {
+                return new Result(UNVERIFIED, "Baseline needs " + batches.size() + " generations. No generation started.");
+            }
             var feedback = new Feedback(source);
             var answers = collectAnswers(batches, ids, feedback.paths(), revision);
             if (batches.size() > 1) model.resolveGaps(source, batches, answers, revision, context);
@@ -225,7 +242,11 @@ public final class DiffReview {
         }
         Decision decision = new ReviewJudge().assess(policy, feedback.paths(), changes, Map.of());
         String summary = feedback.render(decision, ids, patches, context);
-        if (summary.getBytes(UTF_8).length > MAX_SUMMARY_BYTES) return new Result(ERROR, "Feedback exceeds the output limit.");
+        if (summary.getBytes(UTF_8).length > MAX_SUMMARY_BYTES) {
+            if (baselineGenerationLimit == null) return new Result(ERROR, "Feedback exceeds the output limit.");
+            // Local scans keep every observation in JSON independently of the GitHub summary limit.
+            summary = feedback.compactBaseline(ids);
+        }
         if (decision.status() != ERROR) context.complete();
         return new Result(decision.status(), summary);
     }

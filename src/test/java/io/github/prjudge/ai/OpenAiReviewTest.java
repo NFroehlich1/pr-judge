@@ -4,7 +4,9 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import io.github.prjudge.github.BaselineScan;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
@@ -12,6 +14,8 @@ import tools.jackson.databind.JsonNode;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.github.prjudge.Json.MAPPER;
 import static io.github.prjudge.Samples.POLICY;
+import static io.github.prjudge.Samples.committedRepository;
+import static io.github.prjudge.Samples.git;
 import static io.github.prjudge.domain.ReviewStatus.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,6 +40,7 @@ class OpenAiReviewTest {
     private final Map<String, Object> notes = new LinkedHashMap<>();
     private HttpServer server;
     private OpenAiReview.Usage usage;
+    private OpenAiReview model;
     private DiffReview review;
     private final List<JsonNode> generations = new CopyOnWriteArrayList<>();
     private final List<Map<String, Object>> replies = new CopyOnWriteArrayList<>();
@@ -61,7 +68,7 @@ class OpenAiReviewTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", this::respond);
         server.start();
-        var model = new OpenAiReview(TEST_KEY, server.getAddress().getPort(), recorded -> usage = recorded);
+        model = new OpenAiReview(TEST_KEY, server.getAddress().getPort(), recorded -> usage = recorded);
         review = new DiffReview(model);
     }
 
@@ -74,6 +81,154 @@ class OpenAiReviewTest {
     @AfterEach
     void stop() {
         server.stop(0);
+    }
+
+    @Test
+    void repositoryBaselineUsesCommittedTextAcrossLanguagesAndReusesOnlyTheSameCommit(@TempDir Path dir)
+            throws Exception {
+        Path checkout = Files.createDirectory(dir.resolve("repository"));
+        git(checkout, "init", "-q");
+        Files.writeString(checkout.resolve("server.py"), "return 42");
+        Files.writeString(checkout.resolve("client.ts"), "export const value = 42;");
+        Files.createFile(checkout.resolve("empty"));
+        Files.write(checkout.resolve("icon.png"), java.util.HexFormat.of().parseHex("89504e470d0a1a0a00000000"));
+        git(checkout, "add", ".");
+        git(checkout, "commit", "-qm", "Initial");
+        String commit = git(checkout, "rev-parse", "HEAD");
+        Files.writeString(checkout.resolve("server.py"), "uncommitted");
+        Files.writeString(checkout.resolve("secret.txt"), "untracked");
+
+        notes.put("Q03.03", observation("IMPROVEMENT", 1, "Explain the threshold."));
+        var result = BaselineScan.run(checkout, dir, model);
+        assertEquals(CHANGES_REQUIRED, result.status());
+        String input = generated.path("input").asString();
+        assertTrue(input.contains("+return 42"));
+        assertTrue(input.contains("+export const value = 42;"));
+        assertFalse(input.contains("uncommitted"));
+        assertFalse(input.contains("secret.txt"));
+        assertFalse(input.contains("icon.png"));
+        assertTrue(generated.path("instructions").asString().contains("excludes binary images"));
+        var report = baselineReport(dir);
+        var json = MAPPER.readTree(Files.readAllBytes(report));
+        assertEquals(commit, json.at("/index/commit").asString());
+        assertEquals(4, json.at("/index/fileHashes").size());
+        assertEquals(2, json.path("exclusions").size());
+        assertEquals(147, json.path("observations").size());
+        assertEquals(1, json.at("/snapshot/open").size());
+        assertFalse(Files.readString(report).contains("export const"));
+        assertEquals(result, BaselineScan.run(checkout, dir, model));
+        assertEquals(1, generations.size());
+
+        git(checkout, "commit", "-qam", "Changed server");
+        assertEquals(CHANGES_REQUIRED, BaselineScan.run(checkout, dir, model).status());
+        assertEquals(2, generations.size());
+    }
+
+    private Path baselineReport(Path dir) throws IOException {
+        try (var entries = Files.list(dir)) {
+            return entries.filter(file -> file.toString().endsWith(".json")).findFirst().orElseThrow();
+        }
+    }
+
+    @Test
+    void incompleteBaselineAndUnsupportedContentNeverProduceAStoredPass(@TempDir Path dir) throws Exception {
+        Path checkout = committedRepository(dir, "app.rs", "fn main() {}");
+        var nested = Files.createDirectory(checkout.resolve("nested"));
+        assertThrows(IOException.class, () -> BaselineScan.run(nested, dir, model));
+        assertThrows(IOException.class, () -> BaselineScan.run(checkout, nested, model));
+        assertEquals(0, requests.get());
+        notes.remove("Q03.09");
+        assertEquals(UNVERIFIED, BaselineScan.run(checkout, dir, model).status());
+        Files.write(checkout.resolve("app.rs"), new byte[]{0, 1});
+        git(checkout, "commit", "-qam", "Unsupported binary");
+        assertThrows(IOException.class, () -> BaselineScan.run(checkout, dir, model));
+        assertEquals(1, generations.size());
+        try (var entries = Files.list(dir)) {
+            assertTrue(entries.noneMatch(file -> file.toString().endsWith(".json")));
+        }
+    }
+
+    @Test
+    void concurrentScanStopsBeforeTokenCounting(@TempDir Path dir) throws Exception {
+        Path checkout = committedRepository(dir, "api.py", "value = 2");
+        Path lock = Files.createFile(dir.resolve("scan.lock"));
+        try (var channel = java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.WRITE);
+             var held = channel.lock()) {
+            assertThrows(IOException.class, () -> BaselineScan.run(checkout, dir, model));
+            assertEquals(0, requests.get());
+        }
+        assertEquals(APPROVED, BaselineScan.run(checkout, dir, model).status());
+        assertEquals(1, generations.size());
+    }
+
+    @Test
+    void baselineFindingsAreLimitedToAffectedFilesAndDoNotReplaceTheReview() throws Exception {
+        var affected = new ReviewContext.Issue("App.java", "Q03.03",
+                new DiffReview.Note("1", 1, "Ambiguous threshold", "Name the constant."));
+        var unrelated = new ReviewContext.Issue("other.py", "Q03.03",
+                new DiffReview.Note("1", 2, "Unrelated observation", "Name the variable."));
+        var baseline = new ReviewContext.Snapshot(io.github.prjudge.Samples.BASE,
+                Map.of("App.java", "a", "other.py", "b"), List.of(affected, unrelated));
+        var context = new ReviewContext(null, "", Map.of(), baseline);
+        assertEquals(APPROVED, review.review(POLICY, PATCHES, () -> {}, context).status());
+        assertTrue(generated.path("input").asString().contains("Ambiguous threshold"));
+        assertFalse(generated.path("input").asString().contains("Unrelated observation"));
+        assertEquals(147, context.observations().size());
+    }
+
+    @Test
+    void generationBudgetStopsAllBatchesBeforeTheFirstPaidRequest() throws Exception {
+        var limited = DiffReview.baseline(model, 2);
+        var files = List.of(new Patch("app.py", "+".repeat(35_000)), new Patch("lib.py", "+".repeat(35_000)));
+        var result = limited.review(POLICY, files);
+        assertEquals(UNVERIFIED, result.status());
+        assertTrue(result.summary().contains("3 generations"));
+        assertTrue(generations.isEmpty());
+    }
+
+    @Test
+    void largeBaselineRetainsAllObservationsWhenTheGitHubSummaryWouldOverflow(@TempDir Path dir)
+            throws Exception {
+        Path checkout = Files.createDirectory(dir.resolve("repository"));
+        git(checkout, "init", "-q");
+        int primaryBatches = 7;
+        for (int i = 0; i < primaryBatches; i++) {
+            Files.writeString(checkout.resolve("module" + i + ".py"), "#".repeat(35_000));
+        }
+        git(checkout, "add", ".");
+        git(checkout, "commit", "-qm", "Seven whole files");
+        for (String id : notes.keySet()) {
+            notes.put(id, Map.of("verdict", "DEFECT", "file", 1, "cause", "case-" + id,
+                    "evidence", "x".repeat(460), "fix", "Fix the observed failure."));
+        }
+        var scan = BaselineScan.run(checkout, dir, model);
+        assertEquals(FAILED, scan.status());
+        assertTrue(scan.summary().contains("private baseline JSON"));
+        assertTrue(scan.summary().contains("| Q01 | Functional Correctness | 🔴 0 |"));
+        var stored = MAPPER.readTree(Files.readAllBytes(baselineReport(dir)));
+        assertEquals(primaryBatches * 147 + 26, stored.path("observations").size());
+        assertEquals(primaryBatches * 147, stored.at("/snapshot/open").size());
+        assertEquals(scan, BaselineScan.run(checkout, dir, model));
+        assertEquals(8, generations.size());
+        assertEquals(ERROR, review.review(POLICY, PATCHES).status());
+    }
+
+    @Test
+    void baselineReservesOneOfSixteenGenerationsForInteractions() throws Exception {
+        var files = java.util.stream.IntStream.range(0, 16)
+                .mapToObj(i -> new Patch("file" + i + ".py", "+".repeat(35_000))).toList();
+        var baseline = DiffReview.baseline(model, 16);
+        assertEquals(UNVERIFIED, baseline.review(POLICY, files).status());
+        assertEquals(UNVERIFIED, review.review(POLICY, files.subList(0, 15)).status());
+        assertEquals(0, requests.get());
+
+        var context = new ReviewContext();
+        var result = baseline.review(POLICY, files.subList(0, 15), () -> {}, context);
+        assertEquals(APPROVED, result.status());
+        assertEquals(16, generations.size());
+        assertEquals(15 * 147 + 26, context.observations().size());
+        assertTrue(generations.getFirst().path("instructions").asString().contains("Initial repository baseline"));
+        assertTrue(generations.getLast().path("instructions").asString().contains("Cross-component check"));
     }
 
     @Test
@@ -228,7 +383,7 @@ class OpenAiReviewTest {
         assertFalse(generated.path("instructions").asString().contains(UNTRUSTED));
         String instructions = generated.path("instructions").asString();
         assertTrue(instructions.contains("A01 | Broken Access Control"));
-        assertFalse(instructions.contains("Q03.09"));
+        assertTrue(instructions.contains("Q03.09 | Beginner Comprehension"));
         for (String line : Rubric.instructions(true).lines().toList()) {
             if (line.length() > 40) assertFalse(instructions.contains(line));
         }
@@ -239,7 +394,11 @@ class OpenAiReviewTest {
         assertEquals(12_000, generated.path("max_output_tokens").asInt());
         assertTrue(generated.at("/text/format/strict").asBoolean());
         assertEquals(147, generated.at("/text/format/schema/required").size());
-        assertEquals("Predictability", generated.at("/text/format/schema/properties/Q03.15/description").asString());
+        assertTrue(instructions.contains("Q03.15 | Predictability"));
+        for (var field : generated.at("/text/format/schema/properties")) {
+            assertEquals(1, field.size());
+            assertTrue(field.has("$ref"));
+        }
     }
 
     @ParameterizedTest

@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.github.prjudge.ai.DiffReview;
 import io.github.prjudge.ai.DiffReview.Note;
 import io.github.prjudge.ai.Patch;
+import io.github.prjudge.ai.ReviewContext;
 import io.github.prjudge.domain.ReviewPlan;
 import io.github.prjudge.domain.ReviewPolicy;
 import org.junit.jupiter.api.*;
@@ -61,6 +62,7 @@ class WebhookIntegrationTest {
             return localModel.inspect(files, ids);
         }
     });
+    private String baseCommit = BASE;
     private volatile String baseVisibility = "public";
     private volatile String headVisibility = "public";
     private volatile boolean draft;
@@ -115,6 +117,46 @@ class WebhookIntegrationTest {
         poller.poll(apiClient, review);
         assertEquals(1, analyses);
         assertTrue(checks.isEmpty());
+    }
+
+    @Test
+    void matchingRepositoryScanAddsContextWithoutApprovingTheDiff(@TempDir Path folder) throws Exception {
+        Path checkout = committedRepository(folder, "file.py", "value = 1");
+        baseCommit = git(checkout, "rev-parse", "HEAD");
+        var poller = new PullRequestPoller(51, List.of(new PullRequestPoller.Target(19, 41, "team/device", POLICY)));
+        poller.poll(apiClient, externalReview, folder);
+        var initial = nextResult("failure", "🟡 Improvements suggested");
+        assertFalse(initial.at("/output/summary").asString().contains("Repository baseline"));
+
+        assertTrue(BaselineScan.scan(checkout, folder, passingRepositoryReviewer()).status().allowsMerge());
+        poller.poll(apiClient, externalReview, folder);
+        var checked = nextResult("failure", "🟡 Improvements suggested");
+        String summary = checked.at("/output/summary").asString();
+        assertTrue(summary.contains("Repository baseline · " + baseCommit.substring(0, 7)));
+        assertTrue(summary.contains("Still open"));
+        poller.poll(apiClient, externalReview, folder);
+        assertEquals(2, analyses);
+        assertTrue(checks.isEmpty());
+        assertEquals("", new ReviewStore(folder, PLAN, externalReview.engine()).evidenceKey());
+    }
+
+    private DiffReview passingRepositoryReviewer() {
+        return new DiffReview(new DiffReview.Model() {
+            public boolean external() { return true; }
+
+            public List<String> primaryRows(List<String> categories) {
+                return ReviewContext.categoryNames().keySet().stream()
+                        .filter(id -> id.contains(".") || id.startsWith("A")).toList();
+            }
+
+            public Map<String, Note> inspect(List<Patch> files, List<String> categories) {
+                var result = new LinkedHashMap<String, Note>();
+                for (String id : primaryRows(categories)) {
+                    result.put(id, new Note("2", 1, "Checked synthetic snapshot.", ""));
+                }
+                return result;
+            }
+        });
     }
 
     @Test
@@ -269,7 +311,7 @@ class WebhookIntegrationTest {
         poller.poll(apiClient, externalReview);
         var error = nextResult("failure", "🔵 Analysis unavailable");
         assertTrue(error.at("/output/summary").asString().contains("gpt-6.3-astra"));
-        assertTrue(checkIdentity.startsWith("diff-v9/gpt-6.3-astra/"));
+        assertTrue(checkIdentity.startsWith("diff-v10/gpt-6.3-astra/"));
         poller.poll(apiClient, externalReview);
         assertEquals(2, analyses);
         assertTrue(checks.isEmpty());
@@ -447,7 +489,7 @@ class WebhookIntegrationTest {
             case PR -> Map.of("state", "open", "user", Map.of("id", 9), "changed_files", incomplete ? 2 : 1,
                     "draft", draft, "head", Map.of("sha", moveHead && ++reads > 1 ? BASE : HEAD,
                             "repo", visibility(headVisibility)),
-                    "base", Map.of("sha", BASE, "ref", "main", "repo", visibility(baseVisibility)));
+                    "base", Map.of("sha", baseCommit, "ref", "main", "repo", visibility(baseVisibility)));
             case PR + "/files" -> List.of(Map.of("filename", "src/App.java", "additions", 1,
                     "deletions", 0, "patch", "@@ -0,0 +1 @@\n+int x = 50;"));
             case CHECKS -> {

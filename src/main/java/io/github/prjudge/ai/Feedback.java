@@ -106,6 +106,15 @@ final class Feedback {
         if (decision.status() == ReviewStatus.UNVERIFIED) {
             for (String reason : decision.reasons()) text.append("🔵 ").append(plain(reason)).append("\n\n");
         }
+        return appendScorecard(text, ids);
+    }
+
+    String compactBaseline(List<String> ids) {
+        var text = new StringBuilder("Complete findings and observations are in the private baseline JSON report.\n\n");
+        return appendScorecard(text, ids);
+    }
+
+    private String appendScorecard(StringBuilder text, List<String> ids) {
         text.append("### Scorecard\n\n")
                 .append("🟢 2 No finding · 🟡 1 Improvement · 🔴 0 Defect · 🔵 ? Missing evidence · ⚪ N/A Out of scope\n\n")
                 .append("| ID | Category | Score |\n| --- | --- | --- |\n");

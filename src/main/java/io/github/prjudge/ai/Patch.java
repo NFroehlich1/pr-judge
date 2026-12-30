@@ -54,7 +54,11 @@ public record Patch(String file, String text, String previousFile) {
     }
 
     public boolean image() {
-        return text.isEmpty() && file.matches("(?i).+\\.(png|jpg|jpeg|gif|webp)");
+        return text.isEmpty() && isImagePath(file);
+    }
+
+    public static boolean isImagePath(String file) {
+        return file.matches("(?i).+\\.(png|jpg|jpeg|gif|webp)");
     }
 
     int sizeBytes() {

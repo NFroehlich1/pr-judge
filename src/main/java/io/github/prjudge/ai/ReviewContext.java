@@ -4,6 +4,7 @@ import io.github.prjudge.domain.ReviewScore;
 import io.github.prjudge.ai.DiffReview.Note;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +70,7 @@ public final class ReviewContext {
     }
 
     private Snapshot previous;
+    private final Snapshot repositoryBaseline;
     private final String tests;
     private final Map<String, Map<String, Note>> priorBatches;
     private final Map<String, Map<String, Note>> batches = new LinkedHashMap<>();
@@ -93,6 +95,12 @@ public final class ReviewContext {
     }
 
     public ReviewContext(Snapshot previous, String tests, Map<String, Map<String, Note>> priorBatches) {
+        this(previous, tests, priorBatches, null);
+    }
+
+    public ReviewContext(Snapshot previous, String tests, Map<String, Map<String, Note>> priorBatches,
+                         Snapshot repositoryBaseline) {
+        this.repositoryBaseline = repositoryBaseline;
         this.previous = previous;
         this.tests = tests;
         this.priorBatches = previous == null || !tests.isEmpty() ? Map.of() : Map.copyOf(priorBatches);
@@ -150,8 +158,24 @@ public final class ReviewContext {
         return checks;
     }
 
+    // Repository findings give context. Only PR findings require an explicit resolution.
+    private List<Map<String, String>> relatedFindings(List<Patch> files) {
+        if (repositoryBaseline == null) return List.of();
+        var paths = new HashSet<String>();
+        for (Patch file : files) {
+            paths.add(file.file());
+            if (!file.previousFile().isEmpty()) paths.add(file.previousFile());
+        }
+        return repositoryBaseline.open().stream()
+                .filter(issue -> paths.contains(issue.path()))
+                .map(issue -> Map.of("file", issue.path(), "criterion", issue.category(),
+                        "observation", issue.note().evidence())).toList();
+    }
+
     String input(List<Patch> files, Map<String, Issue> checks) {
         var data = new LinkedHashMap<String, Object>();
+        var related = relatedFindings(files);
+        if (!related.isEmpty()) data.put("baseCommitFindings", related);
         if (!tests.isEmpty()) data.put("operatorTestTotals", tests);
         if (previous != null) {
             data.put("changedFiles", files.stream().map(Patch::file).filter(this::changed).toList());
@@ -206,6 +230,10 @@ public final class ReviewContext {
 
     String summary() {
         var text = new StringBuilder();
+        if (repositoryBaseline != null) {
+            text.append("Repository baseline · ").append(repositoryBaseline.head(), 0, 7)
+                    .append(" · current diff assessed independently.\n\n");
+        }
         if (!tests.isEmpty()) text.append(tests).append("\n\n");
         if (previous != null) {
             long changed = hashes.keySet().stream().filter(this::changed).count();

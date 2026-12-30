@@ -131,9 +131,8 @@ final class ReviewFormat {
         var categories = new LinkedHashMap<String, Object>();
         for (String id : rows) {
             String reference = requiresAssessment(id) ? "#/$defs/Required" : "#/$defs/Assessment";
-            String title = Rubric.CRITERIA.get(id);
-            if (title == null) categories.put(id, Map.of("$ref", reference));
-            else categories.put(id, Map.of("description", title, "$ref", reference));
+            // Structured output references must stand alone. Titles travel in the instructions.
+            categories.put(id, Map.of("$ref", reference));
         }
         var schema = new LinkedHashMap<>(object(categories));
         schema.put("$defs", definitions);

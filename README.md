@@ -2,7 +2,7 @@
 
 **Find out what needs fixing before you merge.** PR Judge is a self-hosted Java application that reviews a Git diff in your terminal or publishes a GitHub check. Each finding points to a file, explains the consequence and suggests a fix. On later pushes, the OpenAI polling worker checks whether the original problem was addressed.
 
-[Quick start](#try-it-locally) · [GitHub setup](#run-as-a-github-app) · [How it works](#how-it-works) · [147 review questions](#review-criteria) · [Review reuse](#when-can-a-review-be-reused)
+[Quick start](#try-it-locally) · [Baseline scan](#scan-a-repository) · [GitHub setup](#run-as-a-github-app) · [How it works](#how-it-works) · [147 review questions](#review-criteria) · [Review reuse](#when-can-a-review-be-reused)
 
 ## What a review looks like
 
@@ -61,7 +61,7 @@ The CLI prints Markdown. Omit `--web` to skip the ten web security checks. Exit 
 | | Ollama · default | OpenAI · opt-in |
 | --- | --- | --- |
 | Where it runs | Local model server | External API, billed per generation |
-| Available modes | CLI, polling, webhook | CLI, polling of public repositories |
+| Available modes | CLI, polling, webhook | CLI, repository scan, polling of public repositories |
 | Primary assessment | 16 categories | 137 individual quality criteria |
 | Web profile | 10 additional OWASP risks | 10 additional OWASP risks |
 | Diff limit | 48 KiB | Up to four 64 KiB batches |
@@ -82,6 +82,23 @@ git diff --no-ext-diff --no-textconv origin/main...HEAD |
 
 Large reviews may use multiple generations. Review the [cost and data controls](docs/github-app.md#openai-for-public-repositories) before enabling automated polling.
 
+## Scan a repository
+
+Before reviewing a pull request, you can check the entire committed project for existing issues. Run this once from the **root of the checkout** you want to review. The command reads `HEAD` and ignores staged, unstaged and untracked changes.
+
+**This opt-in command sends all committed text to OpenAI**, including tests, documentation and configuration. Check the selected commit for sensitive content and confirm you can share it. The CLI cannot verify the visibility of a local repository.
+
+```sh
+git rev-parse HEAD
+mkdir -p -m 700 "$HOME/.pr-judge-scans"
+OPENAI_API_KEY_FILE="$HOME/.config/pr-judge/openai.key" \
+  java -jar "$JUDGE" baseline "$PWD" "$HOME/.pr-judge-scans" --openai
+```
+
+Each batch gets 137 quality checks and 10 web security checks. The scanner reads whole files and checks interactions across batches using excerpts. A run uses at most **15 primary generations plus one interaction check**. Set `PR_JUDGE_BASELINE_MAX_GENERATIONS` to a lower limit if needed. The scanner prints a scorecard and saves a private JSON report. Repeating a completed scan of the same commit with the same reviewer and policy reuses that report.
+
+To give the GitHub worker this context, use the [private polling directory](docs/github-app.md#repository-baseline) as the output directory. The worker considers earlier findings on files touched by the PR only when the base commit matches. Every PR still needs its own verdict.
+
 ## Run as a GitHub App
 
 1. [Register the app](docs/github-app.md#register-once) and install it on selected repositories. Keep credentials and review policy outside the checkout.
@@ -100,6 +117,8 @@ flowchart TD
     PR["Open or updated pull request"] --> Match{"Completed check matches this revision and policy?"}
     Match -->|Yes| Keep["Keep the existing result"]
     Match -->|No| Diff["Fetch patches and verify coverage"]
+    Scan["Optional scan of the base commit"] -.-> Context["Relevant findings from a matching baseline"]
+    Context -.-> Review
     Diff --> Ready{"Complete and within limits?"}
     Ready -->|No| Gap["Report incomplete evidence"]
     Ready -->|Yes| Review["Review the diff with the selected model"]
@@ -467,7 +486,7 @@ This is a review guide. Provide build output and size measurements separately wh
 
 ## When can a review be reused?
 
-The first review covers the supplied pull request diff. PR Judge does not scan the entire repository or use a dependency graph to skip individual criteria. The OpenAI polling worker can save model calls in two situations.
+A [repository scan](#scan-a-repository) is optional. Polling reviews the supplied diff and keeps all required criteria even when a baseline is available. The OpenAI polling worker can save model calls in two situations.
 
 ```mermaid
 flowchart TD

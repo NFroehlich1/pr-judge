@@ -63,7 +63,7 @@ One invocation lists open PRs and checks the latest result from the installed ap
 
 ### OpenAI for public repositories
 
-The external reviewer requires a numbered text patch for every pass, defect and improvement. Only unclear or unrelated observations may use file zero. The response schema enforces this during generation, and the adapter still rejects unsupported passes. Installing the revision-aware engine (diff-v9) triggers a fresh review of each open PR on the selected public repositories.
+The external reviewer requires a numbered text patch for every pass, defect and improvement. Only unclear or unrelated observations may use file zero. The response schema enforces this during generation, and the adapter still rejects unsupported passes. Installing the revision-aware engine (diff-v10) triggers a fresh review of each open PR on the selected public repositories.
 
 To opt in, add a top-level `"openAiKeyFile": "/absolute/path/to/openai.key"` alongside `appId` in the private polling file. The setting applies to **every target in that file**. Use a separate list for local reviews. Removing the property returns polling to Ollama. An invalid key configuration stops the run. The webhook server continues to use Ollama.
 
@@ -75,14 +75,25 @@ Before uploading a patch, polling verifies public visibility of both repositorie
 - A small PR uses one generation. A fresh batched review uses three to five generations. Reused batches need no remote request. The larger scorecard may increase output tokens per generation. Each new revision, changed base or changed matching test record can incur a charge, including contributions from forks. There is no cumulative spending cap in this program. Monitor provider usage and protect public repositories against excessive requests.
 - A matching remote check never automatically repeats a paid generation. If GitHub missed the final write, the next poll retries the saved result after checking identity, visibility and revision. Without a matching receipt an in-progress check expires after two hours and fails closed. Inspect service logs before retrying on a new revision. Use one poller per repository. A changed model or policy triggers a new evaluation.
 
+### Repository baseline
+
+Use the [baseline command](../README.md#scan-a-repository) on a trusted checkout of the desired base commit. Start with a private directory outside the repository (mode 700). Only the CLI initiates a full scan. OpenAI polling consumes a matching report when you place it alongside `targets.json`. Keep a separate directory for standalone reviews.
+
+- **What leaves the machine** includes all committed text paths and their contents, including dotfiles, CI definitions and documentation. The normal PR visibility checks do not apply to this explicit local command. Inspect the commit before use. The scanner never checks out or runs submitted code.
+- **Coverage** includes every regular file in the Git tree. Empty files and recognized binary images are inventoried separately. Unsupported binaries, invalid UTF-8, submodules, symlinks and unresolved LFS pointers stop the scan. A directory under the repository root is rejected as a scan target.
+- **Limits** are 500 text files, a 4 MiB Git tree listing and 32 MiB of regular blobs including images. Each whole file, including its path and patch formatting, must fit a 64 KiB batch. Token counting may split a batch at file boundaries. At most 15 batches plus one interaction check can run. Set `PR_JUDGE_BASELINE_MAX_GENERATIONS` to a value from 1 to 16 to cap a single invocation. The cap includes the interaction check. Input token counting is separate. The complete plan must fit before generation begins. An oversized or incomplete input cannot produce a passing report.
+- **Validity** requires the same commit, engine, catalogue and policy. A changed HEAD invalidates an in-progress scan. A completed review can contain defects or inconclusive observations. A failed service request or incomplete response cannot replace a complete report. An operating system lock (`scan.lock`) permits one active scanner per output directory. Interrupted attempts may have incurred charges.
+- **PR context** applies to OpenAI polling with the web profile enabled and no hardware budgets. Only findings on the current patch paths or their previous names are included as background. The model must assess the change independently. Existing problems never grant an exemption or an automatic failure. Adding or removing a matching baseline invalidates cached checks. A changed base needs a new explicit scan for that context. Without one, normal diff review continues.
+
+The JSON file contains file hashes, inferred Java and JavaScript dependencies, exclusions, criterion observations, findings, token counts and a scorecard. If the full Markdown exceeds 60,000 bytes, the terminal shows a compact scorecard. The report retains every assessment in `observations` and the open findings in `snapshot.open`. Keep it private. A completed scan covers static review only. Run the project’s own tests separately.
+
 ### Comparing revisions in OpenAI polling
 
 Use a private operator directory (mode 700) for the polling file. Keep this directory
 outside every checkout. Before publishing a complete result the poller atomically
 replaces `review-<repositoryId>-<pr>.json` there. It stores the latest head, patch
 hashes and open findings, including paths and model descriptions. Restrict access
-and remove old records when retiring a PR. The first run after upgrading establishes
-the baseline. A different base, engine or policy starts a new baseline.
+and remove old records when retiring a PR. The first PR review starts the revision history. A different base, engine or policy starts a new history.
 
 The first primary review asks for a separate static verdict, cited file when
 applicable and brief evidence for each of 137 [public criteria](../src/main/resources/public-criteria.txt).
@@ -217,6 +228,7 @@ code review. Remove the records and exports when retiring a PR.
 | `batches-` | Eligible primary observations keyed by input digest. No raw patches |
 | `evidence-` | Up to 24 recorded attempts within 16 MiB, oldest first. Includes check IDs, versions, patch hashes, observations, finding transitions and usage. Stale reviews are discarded. |
 | `lookups-` | Cumulative counts of matching completed GitHub checks and cache misses for the PR. In-progress matches are excluded. |
+| `scan-` | Optional full repository review bound to a base commit and scan version |
 | `baseline-` | Local Git inventory for the base commit at export time |
 | `report-` | Local HTML and JSON snapshots for the selected PR. Re-export to refresh. |
 

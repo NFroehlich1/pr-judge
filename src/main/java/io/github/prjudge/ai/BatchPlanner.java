@@ -9,15 +9,32 @@ import java.util.Locale;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Keep files whole for scoring. Only the extra interaction check uses excerpts. */
-final class BatchPlanner {
-    static final int MAX_BATCHES = 4;
+enum BatchPlanner {
+    PULL_REQUEST(4), BASELINE(15);
+
+    private final int maxBatches;
     static final int BATCH_BYTES = 64 * 1024;
-    static final int DIFF_BYTES = MAX_BATCHES * BATCH_BYTES;
     private static final int MIN_EXCERPT_BYTES = 64;
 
-    private BatchPlanner() {}
+    BatchPlanner(int maxBatches) {
+        this.maxBatches = maxBatches;
+    }
 
-    static List<List<Patch>> group(List<Patch> source) throws ReviewBatch.Limit {
+    int maxBytes() {
+        return maxBatches * BATCH_BYTES;
+    }
+
+    boolean canRequestContext(int requests) {
+        return this == PULL_REQUEST && requests <= maxBatches;
+    }
+
+    void requireCapacity(int count) throws ReviewBatch.Limit {
+        if (count > maxBatches) {
+            throw new ReviewBatch.Limit("Review exceeds the limit of " + maxBatches + " primary batches.");
+        }
+    }
+
+    List<List<Patch>> group(List<Patch> source) throws ReviewBatch.Limit {
         if (bytes(source) <= BATCH_BYTES) return List.of(source);
         var families = new LinkedHashMap<String, List<Patch>>();
         for (Patch patch : source) {
@@ -39,7 +56,7 @@ final class BatchPlanner {
             var destination = batches.stream().filter(batch -> bytes(batch) + size <= BATCH_BYTES)
                     .findFirst().orElse(null);
             if (destination == null) {
-                if (batches.size() == MAX_BATCHES) throw tooMany();
+                requireCapacity(batches.size() + 1);
                 destination = new ArrayList<>();
                 batches.add(destination);
             }
@@ -59,10 +76,6 @@ final class BatchPlanner {
 
     private static int bytes(List<Patch> files) {
         return files.stream().mapToInt(Patch::sizeBytes).sum();
-    }
-
-    static ReviewBatch.Limit tooMany() {
-        return new ReviewBatch.Limit("More than four review batches needed. Split the PR into smaller changes.");
     }
 
     // Give every path a share, then reuse space left over by short patches.

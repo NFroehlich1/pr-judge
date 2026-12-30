@@ -1,6 +1,7 @@
 package io.github.prjudge.github;
 
 import io.github.prjudge.ReviewSession;
+import io.github.prjudge.ai.DiffReview;
 import io.github.prjudge.ai.DiffReview.Note;
 import io.github.prjudge.ai.DiffReview.Result;
 import io.github.prjudge.ai.ReviewContext;
@@ -31,11 +32,13 @@ final class ReviewStore {
     private final Path journal;
     private final Path counters;
     private final String engine;
+    private final Path directory;
     private final Path history;
     private final Path evidence;
     private final ReviewPlan plan;
     private final String scope;
     private final Tests tests;
+    private final Snapshot baseline;
 
     record History(String scope, Snapshot snapshot) {
         History {
@@ -56,10 +59,8 @@ final class ReviewStore {
     }
 
     ReviewStore(Path directory, ReviewPlan plan, String engine) throws IOException {
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) ||
-                !Files.getPosixFilePermissions(directory).equals(PosixFilePermissions.fromString("rwx------"))) {
-            throw new IOException("Use a private operator directory");
-        }
+        requirePrivateDirectory(directory);
+        this.directory = directory;
         this.plan = plan;
         this.engine = engine;
         String key = plan.repositoryId() + "-" + plan.number();
@@ -69,9 +70,24 @@ final class ReviewStore {
         counters = directory.resolve("lookups-" + key + ".json");
         history = directory.resolve("review-" + key + ".json");
         evidence = directory.resolve("tests-" + key + ".json");
+        baseline = currentBaseline();
         scope = ReviewSession.digest(List.of(engine, plan.repositoryId(), plan.number(), plan.base(),
                 plan.policy().web(), new TreeMap<>(plan.policy().budgets())));
         tests = currentTests();
+    }
+
+    static void requirePrivateDirectory(Path directory) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) ||
+                !Files.getPosixFilePermissions(directory).equals(PosixFilePermissions.fromString("rwx------"))) {
+            throw new IOException("Use a private operator directory");
+        }
+    }
+
+    private Snapshot currentBaseline() throws IOException {
+        if (!DiffReview.EXTERNAL_ENGINE.equals(engine)
+                || !plan.policy().web() || !plan.policy().budgets().isEmpty()) return null;
+        var report = BaselineScan.load(directory, plan.base());
+        return report == null ? null : report.snapshot();
     }
 
     private Tests currentTests() throws IOException {
@@ -81,11 +97,13 @@ final class ReviewStore {
     }
 
     String evidenceKey() {
-        return tests == null ? "" : "/" + ReviewSession.digest(tests);
+        if (baseline == null && tests == null) return "";
+        if (baseline == null) return "/" + ReviewSession.digest(tests);
+        return "/" + ReviewSession.digest(List.of(baseline.head(), baseline.open(), tests == null ? "" : tests));
     }
 
     boolean unchanged() throws IOException {
-        return Objects.equals(tests, currentTests());
+        return Objects.equals(tests, currentTests()) && Objects.equals(baseline, currentBaseline());
     }
 
     Result testFailure() {
@@ -100,17 +118,23 @@ final class ReviewStore {
         return tests.summary();
     }
 
+    // New background invalidates cached answers but must never erase unresolved PR findings.
+    private String batchScope() {
+        return scope + evidenceKey();
+    }
+
     private record Batches(String scope, String head, Map<String, Map<String, Note>> rows) {}
 
     ReviewContext load() throws IOException {
         var prior = previous();
-        if (tests != null) return new ReviewContext(prior, tests.summary());
-        if (prior == null) return new ReviewContext();
-        var saved = read(cache, Batches.class);
-        if (saved == null || !scope.equals(saved.scope()) || !prior.head().equals(saved.head())) {
-            return new ReviewContext(prior, "");
+        Map<String, Map<String, Note>> batches = Map.of();
+        if (prior != null && tests == null) {
+            var saved = read(cache, Batches.class);
+            if (saved != null && batchScope().equals(saved.scope()) && prior.head().equals(saved.head())) {
+                batches = saved.rows();
+            }
         }
-        return new ReviewContext(prior, "", saved.rows());
+        return new ReviewContext(prior, tests == null ? "" : tests.summary(), batches, baseline);
     }
 
     Snapshot previous() throws IOException {
@@ -213,7 +237,7 @@ final class ReviewStore {
         return read(file, type, MAX_BYTES);
     }
 
-    private static <T> T read(Path file, Class<T> type, int limit) throws IOException {
+    static <T> T read(Path file, Class<T> type, int limit) throws IOException {
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return null;
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > limit) {
             throw new IOException("Invalid operator state");
@@ -228,7 +252,7 @@ final class ReviewStore {
         if (snapshot == null) return;
         byte[] data = MAPPER.writeValueAsBytes(new History(scope, snapshot));
         if (data.length > MAX_BYTES) throw new IOException("Review state too large");
-        var cached = MAPPER.writeValueAsBytes(new Batches(scope, plan.head(), context.reusableBatches()));
+        var cached = MAPPER.writeValueAsBytes(new Batches(batchScope(), plan.head(), context.reusableBatches()));
         if (cached.length > MAX_BYTES) throw new IOException("Batch evidence too large");
         write(cache, cached);
         write(history, data);

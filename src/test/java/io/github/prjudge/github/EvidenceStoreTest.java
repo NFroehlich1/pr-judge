@@ -153,13 +153,17 @@ class EvidenceStoreTest {
         return run;
     }
 
-    private String git(Path checkout, String... args) throws Exception {
-        var command = new java.util.ArrayList<>(List.of("git", "-c", "user.name=Fixture",
-                "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"));
-        command.addAll(List.of(args));
-        var process = new ProcessBuilder(command).directory(checkout.toFile()).redirectErrorStream(true).start();
-        String result = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        assertEquals(0, process.waitFor(), result);
-        return result.strip();
+    @Test
+    void movingHeadDuringBaselineCannotPublishAResult(@TempDir Path dir) throws Exception {
+        Path checkout = committedRepository(dir, "api.py", "return 42");
+        var changing = new DiffReview((files, rows) -> {
+            git(checkout, "commit", "--allow-empty", "-qm", "Move HEAD");
+            return Map.of();
+        });
+        var result = BaselineScan.scan(checkout, dir, changing);
+        assertEquals(io.github.prjudge.domain.ReviewStatus.STALE, result.status());
+        try (var entries = Files.list(dir)) {
+            assertTrue(entries.noneMatch(file -> file.toString().endsWith(".json")));
+        }
     }
 }

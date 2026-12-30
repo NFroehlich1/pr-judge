@@ -7,6 +7,7 @@ import io.github.prjudge.domain.ReviewPlan;
 import io.github.prjudge.domain.ReviewPolicy;
 import io.github.prjudge.domain.ReviewStatus;
 import io.github.prjudge.github.AppCredentials;
+import io.github.prjudge.github.BaselineScan;
 import io.github.prjudge.github.GitHubApi;
 import io.github.prjudge.github.EvidenceReport;
 import io.github.prjudge.github.GitHubEvents;
@@ -61,6 +62,12 @@ public final class Main {
     }
 
     static int local(String[] args) throws Exception {
+        if (args.length == 4 && args[0].equals("baseline") && args[3].equals("--openai")) {
+            String limit = System.getenv("PR_JUDGE_BASELINE_MAX_GENERATIONS");
+            int generations = limit == null ? BaselineScan.MAX_GENERATIONS : Integer.parseInt(limit);
+            var result = BaselineScan.run(Path.of(args[1]), Path.of(args[2]), openAi(), generations);
+            return printReview(result);
+        }
         if (args.length >= 1 && args[0].equals("review")) {
             return review(Set.of(args));
         }
@@ -72,7 +79,7 @@ public final class Main {
         boolean plan = args.length == 2 && args[0].equals("plan");
         boolean evaluate = args.length == 3 && args[0].equals("evaluate");
         if (!plan && !evaluate) {
-            System.err.println("Usage: review [--web] [--openai] | plan PLAN | evaluate PLAN REPORT | evidence PLAN CHECKOUT STORE | serve POLICY | poll TARGETS");
+            System.err.println("Usage: baseline CHECKOUT DIRECTORY --openai | review [--web] [--openai] | plan PLAN | evaluate PLAN REPORT | evidence PLAN CHECKOUT STORE | serve POLICY | poll TARGETS");
             return ReviewStatus.ERROR.exitCode();
         }
         var session = new ReviewSession(MAPPER.readValue(read(Path.of(args[1])), ReviewPlan.class));
@@ -89,24 +96,25 @@ public final class Main {
         if (!Set.of("review", "--web", "--openai").containsAll(arguments)) {
             throw new IllegalArgumentException("Use review [--web] [--openai]");
         }
-        DiffReview.Provider model;
-        if (arguments.contains("--openai")) {
-            String key = System.getenv("OPENAI_API_KEY");
-            String file = System.getenv("OPENAI_API_KEY_FILE");
-            if (file != null && !file.isBlank()) {
-                model = OpenAiReview.fromKeyFile(Path.of(file));
-            } else if (key != null && !key.isBlank()) {
-                model = new OpenAiReview(key);
-            } else {
-                System.err.println("Set OPENAI_API_KEY_FILE or OPENAI_API_KEY. No request was sent.");
-                return ReviewStatus.ERROR.exitCode();
-            }
-            System.out.println("OpenAI · " + OpenAiReview.MODEL);
-        } else {
-            model = new Ollama();
-        }
+        DiffReview.Provider model = arguments.contains("--openai") ? openAi() : new Ollama();
         var policy = new ReviewPolicy(arguments.contains("--web"), Map.of());
         var feedback = new DiffReview(model).reviewGitDiff(policy, System.in);
+        return printReview(feedback);
+    }
+
+    private static OpenAiReview openAi() throws IOException {
+        String file = System.getenv("OPENAI_API_KEY_FILE");
+        String key = System.getenv("OPENAI_API_KEY");
+        if ((file == null || file.isBlank()) && (key == null || key.isBlank())) {
+            System.err.println("Set OPENAI_API_KEY_FILE or OPENAI_API_KEY. No request was sent.");
+            throw new IOException("Missing credentials");
+        }
+        System.out.println("OpenAI · " + OpenAiReview.MODEL);
+        if (file != null && !file.isBlank()) return OpenAiReview.fromKeyFile(Path.of(file));
+        return new OpenAiReview(key);
+    }
+
+    private static int printReview(DiffReview.Result feedback) {
         System.out.println(feedback.title());
         System.out.println(feedback.summary());
         return feedback.status().exitCode();
