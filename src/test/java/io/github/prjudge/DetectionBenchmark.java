@@ -23,7 +23,8 @@ public final class DetectionBenchmark {
         }
     }
 
-    // The expected cases are fixed before calling the reviewer. Never send the labels.
+    // Preserve keyword parameters and language-version compatibility in the controls.
+    // Expected labels stay local, independent of the model response.
     private static final List<Example> CASES = List.of(
             new Example("Expiry.java",
                     "boolean expired(long now, long deadline) { return now >= deadline; }",
@@ -33,12 +34,12 @@ public final class DetectionBenchmark {
             new Example("delay.js",
                     "export function toMillis(seconds) { return seconds * 1000; }",
                     "export function toMillis(seconds) { return seconds * 100; }",
-                    "export function toMillis(seconds) { return seconds * 1_000; }",
+                    "export function toMillis(seconds) { return seconds * 1000.0; }",
                     Set.of("Q01", "Q10")),
             new Example("balance.py",
                     "def remaining(total, used): return total - used",
-                    "def remaining(total, consumed): return consumed - total",
-                    "def remaining(total, consumed): return total - consumed",
+                    "def remaining(total, used): return used - total",
+                    "def remaining(total, used): return (total - used)",
                     Set.of("Q01")));
 
     private final DiffReview review;
@@ -76,9 +77,10 @@ public final class DetectionBenchmark {
         boolean regression = replacement.equals(example.regression());
         boolean hit = false;
         for (var row : context.observations()) {
-            if (row.result().rating() != ReviewScore.DEFECT) continue;
-            System.out.printf("%s %s%n", row.criterion(), row.result().evidence());
-            if (example.expectedCategories().contains(row.criterion().substring(0, 3))) hit = true;
+            if (!row.result().rating().finding() && row.result().rating() != ReviewScore.UNVERIFIED) continue;
+            System.out.printf("%s %s %s%n", row.criterion(), row.result().rating(), row.result().evidence());
+            String category = row.criterion().substring(0, 3);
+            if (row.result().rating() == ReviewScore.DEFECT && example.expectedCategories().contains(category)) hit = true;
         }
         if (regression && hit) detected++;
         if (regression && result.status().allowsMerge()) falseApprovals++;
