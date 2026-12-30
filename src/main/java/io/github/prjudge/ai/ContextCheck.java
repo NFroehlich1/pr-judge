@@ -29,6 +29,7 @@ final class ContextCheck {
         for (int index = 0; index < batches.size(); index++) {
             var rows = answers.get(index);
             for (var entry : rows.entrySet()) {
+                if (entry.getKey().startsWith("F")) continue;
                 var note = entry.getValue();
                 if (note.rating() != ReviewScore.UNVERIFIED || note.fix().isBlank()) continue;
                 var patch = requestedPatch(note.fix().strip());

@@ -347,6 +347,15 @@
       "expected": "UNVERIFIED"
     },
     {
+      "name": "Complete categories with only one of two files cited",
+      "patch": {
+        "plannedChanges": ["A", "B"],
+        "changes": {"B": {}},
+        "citedFiles": ["A"]
+      },
+      "expected": "UNVERIFIED"
+    },
+    {
       "name": "Unmapped files require review",
       "patch": {
         "allFilesCovered": false

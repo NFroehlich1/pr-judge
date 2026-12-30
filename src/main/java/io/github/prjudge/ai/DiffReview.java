@@ -1,10 +1,8 @@
 package io.github.prjudge.ai;
 
-import io.github.prjudge.domain.Decision;
+import io.github.prjudge.domain.DiffAssessment;
 import io.github.prjudge.domain.ReviewScore;
-import io.github.prjudge.domain.ReviewJudge;
 import io.github.prjudge.domain.ReviewPolicy;
-import io.github.prjudge.domain.ReviewReport.Change;
 import io.github.prjudge.domain.ReviewStatus;
 
 import java.io.IOException;
@@ -29,7 +27,7 @@ public final class DiffReview {
     public interface Provider {
         int maxDiffBytes();
         default int maxFiles() { return MAX_FILES; }
-        boolean external();
+        ProviderProfile profile();
 
         default List<String> primaryRows(List<String> categories) {
             return categories;
@@ -44,10 +42,15 @@ public final class DiffReview {
         }
     }
 
+    public interface BaselineProvider extends Provider {
+        Provider forBaseline();
+    }
+
     @FunctionalInterface
     public interface Model extends Provider {
         default List<ReviewBatch> prepare(List<Patch> patches, List<String> rows, RevisionCheck revision, ReviewContext context) {
-            return List.of(ReviewBatch.files(patches, () -> inspect(patches, rows)));
+            var ids = ReviewBatch.primaryIds(rows, patches.size());
+            return List.of(ReviewBatch.files(patches, () -> inspect(patches, ids)));
         }
 
         Map<String, Note> inspect(List<Patch> patches, List<String> rows) throws IOException, InterruptedException;
@@ -56,8 +59,8 @@ public final class DiffReview {
             return Patch.LOCAL_LIMIT_BYTES;
         }
 
-        default boolean external() {
-            return false;
+        default ProviderProfile profile() {
+            return ProviderProfile.local("embedded-v1");
         }
     }
 
@@ -126,7 +129,7 @@ public final class DiffReview {
     private final Provider model;
     private final Integer baselineGenerationLimit;
 
-    public static DiffReview baseline(OpenAiReview model, int generationLimit) {
+    public static DiffReview baseline(BaselineProvider model, int generationLimit) {
         if (generationLimit <= 0) throw new IllegalArgumentException("Expected a positive generation limit");
         return new DiffReview(model.forBaseline(), generationLimit);
     }
@@ -144,14 +147,12 @@ public final class DiffReview {
         this.baselineGenerationLimit = baselineGenerationLimit;
     }
 
-    public boolean external() {
-        return model.external();
+    public ProviderProfile profile() {
+        return model.profile();
     }
 
-    public static final String EXTERNAL_ENGINE = "diff-v10/" + OpenAiReview.MODEL;
-
     public String engine() {
-        return external() ? EXTERNAL_ENGINE : "diff-v4/" + Ollama.MODEL;
+        return profile().engine();
     }
 
     public Result reviewGitDiff(ReviewPolicy policy, InputStream input) throws IOException, InterruptedException {
@@ -196,7 +197,7 @@ public final class DiffReview {
             if (baselineGenerationLimit != null && batches.size() > baselineGenerationLimit) {
                 return new Result(UNVERIFIED, "Baseline needs " + batches.size() + " generations. No generation started.");
             }
-            var feedback = new Feedback(source);
+            var feedback = new Feedback(source, new DiffAssessment(policy));
             var answers = collectAnswers(batches, ids, feedback.paths(), revision);
             if (batches.size() > 1) model.resolveGaps(source, batches, answers, revision, context);
             return decide(policy, patches, feedback, context, batches, answers);
@@ -214,15 +215,17 @@ public final class DiffReview {
     private List<Map<String, Note>> collectAnswers(List<ReviewBatch> batches, List<String> ids,
                                                    List<String> paths, RevisionCheck revision)
             throws IOException, InterruptedException {
-        var primary = Set.copyOf(model.primaryRows(ids));
+        var primary = model.primaryRows(ids);
         var interactions = Set.copyOf(ids);
         var answers = new ArrayList<Map<String, Note>>();
         for (var batch : batches) {
             if (Thread.interrupted()) throw new InterruptedException();
             revision.verify();
             var notes = batch.request().run();
-            var required = batch.crossCheck() ? interactions : primary;
-            if (!notes.keySet().equals(required)) {
+            // Missing F rows are reported against the affected paths while keeping any confirmed defects.
+            var criteria = batch.crossCheck() ? interactions : primary;
+            var allowed = batch.crossCheck() ? interactions : Set.copyOf(ReviewBatch.primaryIds(primary, batch.patches().size()));
+            if (!allowed.containsAll(notes.keySet()) || !notes.keySet().containsAll(criteria)) {
                 throw new ReviewBatch.Limit("Incomplete criterion coverage in review batch " + (answers.size() + 1));
             }
             if (notes.values().stream().anyMatch(note -> note.file() > batch.patches().size())) {
@@ -236,11 +239,10 @@ public final class DiffReview {
     private Result decide(ReviewPolicy policy, List<Patch> patches, Feedback feedback, ReviewContext context,
                           List<ReviewBatch> batches, List<Map<String, Note>> answers) {
         var ids = policy.requiredRows();
-        var changes = new ArrayList<Change>();
         for (int index = 0; index < batches.size(); index++) {
-            changes.add(feedback.addBatch(batches.get(index), answers.get(index), context));
+            feedback.addBatch(batches.get(index), answers.get(index), context);
         }
-        Decision decision = new ReviewJudge().assess(policy, feedback.paths(), changes, Map.of());
+        var decision = feedback.decide();
         String summary = feedback.render(decision, ids, patches, context);
         if (summary.getBytes(UTF_8).length > MAX_SUMMARY_BYTES) {
             if (baselineGenerationLimit == null) return new Result(ERROR, "Feedback exceeds the output limit.");

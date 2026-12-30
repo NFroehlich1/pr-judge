@@ -4,6 +4,7 @@ import io.github.prjudge.domain.ReviewScore;
 import io.github.prjudge.ReviewSession;
 import tools.jackson.databind.JsonNode;
 import io.github.prjudge.ai.DiffReview.Note;
+import io.github.prjudge.ai.ReviewContext.Usage;
 
 import java.io.IOException;
 import java.net.ProxySelector;
@@ -27,8 +28,11 @@ import java.util.function.Consumer;
 import static io.github.prjudge.Json.MAPPER;
 
 /** Preflight the entire plan before paying for any generation. No tools or redirects. */
-public final class OpenAiReview implements DiffReview.Provider {
+public final class OpenAiReview implements DiffReview.BaselineProvider {
     public static final String MODEL = "gpt-6.3-astra";
+    public static final ProviderProfile PROFILE = new ProviderProfile("diff-v11/" + MODEL,
+            ProviderProfile.Boundary.PUBLIC_REPOSITORIES, ProviderProfile.Retry.PUBLICATION_ONLY,
+            ProviderProfile.History.REVISION_STORE);
     private static final URI RESPONSES = URI.create("https://api.openai.com/v1/responses");
     private static final int MAX_BASELINE_FILES = 500;
     private static final int MAX_INPUT_TOKENS = 32_000;
@@ -95,8 +99,8 @@ public final class OpenAiReview implements DiffReview.Provider {
     }
 
     @Override
-    public boolean external() {
-        return true;
+    public ProviderProfile profile() {
+        return PROFILE;
     }
 
     // Only synthetic keys are passed to this loopback fixture.
@@ -108,7 +112,8 @@ public final class OpenAiReview implements DiffReview.Provider {
         this(apiKey, endpoint, recordUsage, BatchPlanner.PULL_REQUEST);
     }
 
-    OpenAiReview forBaseline() {
+    @Override
+    public OpenAiReview forBaseline() {
         return new OpenAiReview(apiKey, endpoint, recordUsage, BatchPlanner.BASELINE);
     }
 
@@ -130,7 +135,7 @@ public final class OpenAiReview implements DiffReview.Provider {
     @Override
     public List<ReviewBatch> prepare(List<Patch> patches, List<String> rows, DiffReview.RevisionCheck revision,
                                      ReviewContext context) throws IOException, InterruptedException {
-        var pending = new ArrayDeque<>(planner.group(patches));
+        var pending = new ArrayDeque<>(planner.group(patches, context.links()));
         var batches = new ArrayList<ReviewBatch>();
         while (!pending.isEmpty()) {
             var files = pending.removeFirst();
@@ -169,7 +174,7 @@ public final class OpenAiReview implements DiffReview.Provider {
                                        DiffReview.RevisionCheck revision, ReviewContext context)
             throws IOException, InterruptedException {
         var checks = context.checks(files);
-        var required = new ArrayList<>(primaryRows(rows));
+        var required = new ArrayList<>(ReviewBatch.primaryIds(primaryRows(rows), files.size()));
         required.addAll(checks.keySet());
         String inventory = inventory(all, files);
         // Reuse is limited to an identical full batch with a separate fresh interaction review.
@@ -180,6 +185,7 @@ public final class OpenAiReview implements DiffReview.Provider {
             if (cached != null) return cached;
         }
         String task = reviewTask(rows);
+        if (files.size() > 1) task += ReviewFormat.FILE_INSTRUCTIONS;
         if (!inventory.isEmpty()) {
             task += "Evaluate only this batch. Other batches cover other files. "
                     + "Do not infer missing tests from their absence here.\n";
@@ -194,7 +200,7 @@ public final class OpenAiReview implements DiffReview.Provider {
                 if (answer == null) throw new DiffReview.ModelError("Missing previous finding assessment.");
                 context.recheck(entry.getValue(), answer, files);
             }
-            if (eligible) context.remember(key, notes);
+            if (eligible) context.remember(key, notes, files.size());
             return notes;
         });
     }
@@ -273,8 +279,6 @@ public final class OpenAiReview implements DiffReview.Provider {
         for (String id : rows) text.append(id).append(" | ").append(Rubric.NAMES.get(id)).append('\n');
         return text.toString();
     }
-
-    public record Usage(int inputTokens, int outputTokens) {}
 
     private boolean fitsTokenBudget(Map<String, ?> input) throws IOException, InterruptedException {
         var count = post(URI.create(endpoint + "/input_tokens"), input);

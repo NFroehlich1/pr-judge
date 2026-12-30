@@ -2,46 +2,45 @@ package io.github.prjudge.github;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import tools.jackson.databind.JsonNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.util.HexFormat;
-import java.util.LinkedHashSet;
 import java.util.concurrent.*;
-import java.util.stream.IntStream;
 
 import static io.github.prjudge.Json.MAPPER;
 
 public final class WebhookServer implements AutoCloseable {
     private static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
-    private static final int RECENT_DELIVERIES = 2048;
-    private final LinkedHashSet<String> deliveries = new LinkedHashSet<>();
+    private final DeliveryQueue queue;
     private final HttpServer http;
     private final ExecutorService requests = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32), new ThreadPoolExecutor.CallerRunsPolicy());
     private final SecretKeySpec secret;
     private final GitHubEvents events;
 
-    // A repository always uses the same serial queue. Late events fetch fresh state.
-    private final ExecutorService[] workers = IntStream.range(0, 4)
-            .mapToObj(index -> new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16)))
-            .toArray(ExecutorService[]::new);
-
-    public WebhookServer(InetSocketAddress address, byte[] secret, GitHubEvents events) throws IOException {
+    public WebhookServer(InetSocketAddress address, byte[] secret, GitHubEvents events, Path directory) throws IOException {
         if (secret.length < 32) throw new IllegalArgumentException("Use at least 32 secret bytes");
         this.secret = new SecretKeySpec(secret, "HmacSHA256");
         this.events = events;
-        http = HttpServer.create(address, 32);
+        queue = new DeliveryQueue(directory, events::process);
+        try {
+            http = HttpServer.create(address, 32);
+        } catch (IOException | RuntimeException failure) {
+            queue.close();
+            throw failure;
+        }
         http.setExecutor(requests);
         http.createContext("/github", this::handle);
     }
 
     public void start() {
+        queue.start();
         http.start();
     }
 
@@ -54,6 +53,8 @@ public final class WebhookServer implements AutoCloseable {
             int status;
             try {
                 status = receive(exchange);
+            } catch (IOException failure) {
+                status = 503;
             } catch (GeneralSecurityException failure) {
                 status = 500;
             } catch (RuntimeException invalid) {
@@ -82,48 +83,13 @@ public final class WebhookServer implements AutoCloseable {
         var payload = MAPPER.readTree(body);
         if (!payload.isObject()) return 400;
         if (!events.supports(event, payload)) return 204;
-        long repositoryId = payload.at("/repository/id").asLong(0);
-        if (repositoryId <= 0 || payload.at("/installation/id").asLong(0) <= 0) return 400;
-        var worker = workers[Math.floorMod(repositoryId, workers.length)];
-        return enqueue(worker, delivery, event, payload);
-    }
-
-    private synchronized int enqueue(ExecutorService worker, String delivery, String event, JsonNode payload) {
-        if (!deliveries.add(delivery)) return 204;
-        try {
-            worker.execute(() -> process(delivery, event, payload));
-            if (deliveries.size() > RECENT_DELIVERIES) deliveries.removeFirst();
-            return 202;
-        } catch (RejectedExecutionException busy) {
-            deliveries.remove(delivery);
-            return 503;
-        }
-    }
-
-    private void process(String delivery, String event, JsonNode payload) {
-        try {
-            events.process(event, payload);
-        } catch (Exception failure) {
-            synchronized (this) {
-                deliveries.remove(delivery);
-            }
-            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            System.err.println("Delivery " + delivery + " failed (" + failure.getClass().getSimpleName() + "). Retry it.");
-        }
+        return queue.enqueue(GitHubEvents.Job.from(delivery, event, payload));
     }
 
     @Override
     public void close() {
         http.stop(1);
         requests.shutdownNow();
-        for (var worker : workers) worker.shutdown();
-        for (var worker : workers) {
-            try {
-                if (!worker.awaitTermination(5, TimeUnit.SECONDS)) worker.shutdownNow();
-            } catch (InterruptedException interrupted) {
-                worker.shutdownNow();
-                Thread.currentThread().interrupt();
-            }
-        }
+        queue.close();
     }
 }

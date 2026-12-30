@@ -65,15 +65,8 @@ public final class ReviewJudge {
                 case IMPROVEMENT -> assessment.improve(location + " needs correction.");
                 case PASS, EXCELLENT -> { /* Both require baseline evidence below. */ }
                 case NOT_APPLICABLE -> {
-                    if (id.equals("Q15") && dependenciesChanged) {
-                        assessment.missing(location + " requires a dependency comparison.");
-                    }
-                    if (id.equals("Q09") && policy.web()) {
-                        assessment.missing(location + " must include web security.");
-                    }
-                    if (id.equals("Q11") && !policy.budgets().isEmpty()) {
-                        assessment.missing(location + " must cover configured resource budgets.");
-                    }
+                    String requirement = exclusionGap(policy, id, dependenciesChanged);
+                    if (requirement != null) assessment.missing(location + " " + requirement);
                 }
                 case UNVERIFIED -> assessment.missing(location + " needs evidence.");
             }
@@ -84,7 +77,14 @@ public final class ReviewJudge {
         if (!applicable) assessment.missing(label + "has no verified baseline.");
     }
 
-    private static boolean isDependencyFile(String path) {
+    static String exclusionGap(ReviewPolicy policy, String id, boolean dependenciesChanged) {
+        if (id.equals("Q15") && dependenciesChanged) return "requires a dependency comparison.";
+        if (id.equals("Q09") && policy.web()) return "must include web security.";
+        if (id.equals("Q11") && !policy.budgets().isEmpty()) return "must cover configured resource budgets.";
+        return null;
+    }
+
+    static boolean isDependencyFile(String path) {
         return switch (path.substring(path.lastIndexOf('/') + 1)) {
             case "pom.xml", "build.gradle", "build.gradle.kts", "package.json", "package-lock.json",
                  "pnpm-lock.yaml", "yarn.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum",

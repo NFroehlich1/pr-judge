@@ -1,6 +1,6 @@
 # Merge gate contract
 
-This is the target contract for an enforced deployment. See the [current pilot limits](github-app.md#operating-limits) before enabling it. The App generates a static assessment for a specific PR head and base, including drafts. The AI score applies to this check alone. Durable attempts, independent CI evidence ingestion and merge group evaluation remain outside this version.
+This is the target contract for an enforced deployment. See the [current pilot limits](github-app.md#operating-limits) before enabling it. The App generates a static assessment for a specific PR head and base, including drafts. The AI score applies to this check alone. This version persists webhook work and OpenAI polling state on one host. Distributed attempt coordination, independent CI evidence ingestion and merge group evaluation remain outside this version.
 
 A review asks whether the evidence supports each change. The gate answers one narrower question. May this exact revision merge under the active policy?
 
@@ -77,4 +77,4 @@ The [decision cases](../spec/decision-cases.json) exercise the gate **after evid
 
 Start every case with a deep copy of `baseline`. Recursively merge objects from `patch`, replace scalar values and lists, and delete keys with a null patch value. Compare the result with the literal `expected` state. Assert that only `APPROVED` permits a merge.
 
-The test builder creates the specified planned changes and all 16 category rows for each. `scores` and `risks` override the default score of 2. The literal `missing` removes a row. A web profile adds ten expected risks. Exclusions require matching, nonempty entries in `approvedExclusions`. An unlisted change, an unexpected ID or malformed score is invalid input. These shortcuts belong only to the test builder. Production evidence must be explicit.
+The optional `citedFiles` fixture field lists files with primary evidence. Omitting it uses the planned file for each synthetic change. The test builder creates the specified planned changes and all 16 category rows for each. `scores` and `risks` override the default score of 2. The literal `missing` removes a row. A web profile adds ten expected risks. Exclusions require matching, nonempty entries in `approvedExclusions`. An unlisted change, an unexpected ID or malformed score is invalid input. These shortcuts belong only to the test builder. Production evidence must be explicit.

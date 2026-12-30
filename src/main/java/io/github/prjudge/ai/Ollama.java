@@ -16,6 +16,13 @@ import static io.github.prjudge.Json.MAPPER;
 
 public final class Ollama implements DiffReview.Model {
     public static final String MODEL = "qwen3.5:9b-q4_K_M";
+    private static final ProviderProfile PROFILE = ProviderProfile.local("diff-v5/" + MODEL);
+
+    @Override
+    public ProviderProfile profile() {
+        return PROFILE;
+    }
+
     private static final int CONTEXT = 24_576;
     private static final int MAX_RESPONSE_BYTES = 256_000;
     private static final int MAX_OUTPUT = 4096;
@@ -54,8 +61,8 @@ public final class Ollama implements DiffReview.Model {
         // Keep the original context for comparison without priming the second pass with earlier suggestions.
         var selected = rows.stream().filter(id -> id.equals("Q01") || id.equals("Q09")
                 || initial.get(id).needsVerification()).toList();
-        String focus = selected.stream().map(id -> id + " " + Rubric.NAMES.get(id)).collect(Collectors.joining("\n"));
-        var verified = evaluate(VERIFY + focus, diff, selected, patches.size());
+        String focus = selected.stream().map(id -> id + " " + Rubric.NAMES.getOrDefault(id, "File correctness")).collect(Collectors.joining("\n"));
+        var verified = evaluate(VERIFY + ReviewFormat.FILE_INSTRUCTIONS + focus, diff, selected, patches.size());
         if (!verified.keySet().equals(Set.copyOf(selected))) throw new IOException("Incomplete verification");
         initial.putAll(verified);
         return initial;

@@ -233,8 +233,8 @@ function metrics() {
     ['Duration',current.durationMillis===null?'Unknown':count(current.durationMillis)+' ms',current.complete ? 'Review to revision check' : 'Reported check duration'],
     ['Cache hit rate',percent(cache.hits,n),cache.hits+' completed matches / '+n+' PR lookups'],
     ['Detection recall',detection ? percent(detection.matches,detection.expected):'Unknown',detection ? 'Precision '+percent(detection.matches,detection.detected):'No verified comparison']]);
-  const reused = current.observations.filter(row => row.method === 'Reused patch inspection').length;
-  const reviewed = current.observations.filter(row => row.method === 'Patch inspection').length;
+  const reused = current.observations.filter(row => row.method === 'Reused patch inspection' || row.method === 'Reused file inspection').length;
+  const reviewed = current.observations.filter(row => row.method === 'Patch inspection' || row.method === 'File inspection').length;
   const interaction = current.observations.filter(row => row.method === 'Cross-component inspection').length;
   add(panel,'h2','Review coverage');
   cards([['Fresh observations',count(reviewed),'Full patches'],

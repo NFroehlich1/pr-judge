@@ -1,5 +1,6 @@
 package io.github.prjudge.github;
 
+import io.github.prjudge.ai.OpenAiReview;
 import io.github.prjudge.ai.DiffReview;
 import io.github.prjudge.ai.Patch;
 import io.github.prjudge.ai.ReviewContext.Issue;
@@ -48,7 +49,7 @@ class EvidenceStoreTest {
 
     @Test
     void detectionUsesOnlyIndependentLabelsForThisExactRun(@TempDir Path dir) throws Exception {
-        var store = new ReviewStore(dir, PLAN, DiffReview.EXTERNAL_ENGINE);
+        var store = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
         var run = review(store);
         var expected = Set.of(new EvidenceReport.Label(FILE, "Q03", CAUSE),
                 new EvidenceReport.Label(FILE, "Q04", "unclear-name"));
@@ -61,7 +62,7 @@ class EvidenceStoreTest {
 
     @Test
     void incompleteObservationsCannotProduceDetectionMetrics(@TempDir Path dir) throws Exception {
-        var store = new ReviewStore(dir, PLAN, DiffReview.EXTERNAL_ENGINE);
+        var store = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
         var context = store.load();
         var judge = new DiffReview((files, ids) -> {
             var rows = new java.util.LinkedHashMap<String, DiffReview.Note>();
@@ -93,7 +94,7 @@ class EvidenceStoreTest {
         String head = git(checkout, "rev-parse", "HEAD");
         Files.writeString(checkout.resolve("a.js"), "dirty worktree");
         var plan = new ReviewPlan(41, 7, base, head, List.of(FILE), POLICY);
-        var store = new ReviewStore(dir, plan, DiffReview.EXTERNAL_ENGINE);
+        var store = new ReviewStore(dir, plan, OpenAiReview.PROFILE.engine());
         var run = review(store);
         var report = EvidenceReport.export(plan, checkout, dir);
         String html = Files.readString(report);
@@ -114,7 +115,7 @@ class EvidenceStoreTest {
 
     @Test
     void historicalSnapshotIsExplicitlyPartialAndBoundToHead(@TempDir Path dir) throws Exception {
-        var store = new ReviewStore(dir, PLAN, DiffReview.EXTERNAL_ENGINE);
+        var store = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
         var run = review(store);
         var legacy = store.importSnapshot();
         assertFalse(legacy.complete());
@@ -122,20 +123,53 @@ class EvidenceStoreTest {
         assertEquals(1, legacy.findings().size());
         assertEquals(EvidenceLog.State.OPEN, legacy.findings().getFirst().state());
         var changed = new ReviewPlan(41, 7, BASE, "a1".repeat(20), List.of(FILE), POLICY);
-        var other = new ReviewStore(dir, changed, DiffReview.EXTERNAL_ENGINE);
+        var other = new ReviewStore(dir, changed, OpenAiReview.PROFILE.engine());
         assertFalse(other.matches(run));
         assertThrows(IOException.class, other::importSnapshot);
     }
 
     @Test
+    void upgradeReadsLegacyArchiveOnceAndIgnoresLaterLegacyChanges(@TempDir Path dir) throws Exception {
+        var legacy = dir.resolve("evidence-41-7.json");
+        var first = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
+        var run = first.run(9, first.load(), io.github.prjudge.domain.ReviewStatus.ERROR, 5L);
+        Files.write(legacy, MAPPER.writeValueAsBytes(new EvidenceLog(List.of(run))));
+        var upgraded = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
+        assertEquals(List.of(run), upgraded.archive().runs());
+        review(upgraded);
+        Files.writeString(legacy, "broken");
+        var reopened = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
+        assertEquals(2, reopened.archive().runs().size());
+        assertEquals(1, reopened.previous().open().size());
+    }
+
+    @Test
+    void reopenedStateReadsTheSameReceiptHistoryAndArchive(@TempDir Path dir) throws Exception {
+        var store = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
+        var run = review(store);
+        var reopened = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
+        assertEquals(List.of(run), reopened.archive().runs());
+        assertEquals(1, reopened.previous().open().size());
+        assertEquals(run.status(), reopened.pending(1).status());
+        assertNull(reopened.pending(2));
+        // A failed replacement must keep the previous state intact.
+        var oversized = new DiffReview.Result(run.status(), "x".repeat(1024 * 1024));
+        assertThrows(IOException.class, () -> reopened.record(2, reopened.load(), oversized, 10));
+        var after = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
+        assertEquals(List.of(run), after.archive().runs());
+        assertEquals(run.status(), after.pending(1).status());
+        assertNull(after.pending(2));
+    }
+
+    @Test
     void retainedHistoryIsBoundedAndPrivate(@TempDir Path dir) throws Exception {
-        var store = new ReviewStore(dir, PLAN, DiffReview.EXTERNAL_ENGINE);
+        var store = new ReviewStore(dir, PLAN, OpenAiReview.PROFILE.engine());
         var run = review(store);
         var log = store.archive();
         for (int i = 0; i < 30; i++) log = log.append(run);
         assertEquals(24, log.runs().size());
         assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(
-                Files.getPosixFilePermissions(dir.resolve("evidence-41-7.json"))));
+                Files.getPosixFilePermissions(dir.resolve("state-41-7.json"))));
     }
 
     private EvidenceLog.Run review(ReviewStore store) throws Exception {
@@ -147,10 +181,8 @@ class EvidenceStoreTest {
             return notes;
         });
         var result = reviewer.review(POLICY, List.of(new Patch(FILE, "+int timeout;")), () -> {}, context);
-        var run = store.run(1, context, result.status(), 10L);
-        store.save(context);
-        store.publish(run);
-        return run;
+        store.record(1, context, result, 10L);
+        return store.archive().runs().getLast();
     }
 
     @Test

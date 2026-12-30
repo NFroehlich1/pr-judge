@@ -1,11 +1,14 @@
 package io.github.prjudge.ai;
 
+import io.github.prjudge.domain.ReviewScore;
+
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
 import java.util.Map;
+import java.util.Set;
 
 /** A preflighted request with its own one-based file numbering. */
 public record ReviewBatch(List<Patch> patches, boolean crossCheck, Request request) {
@@ -21,6 +24,35 @@ public record ReviewBatch(List<Patch> patches, boolean crossCheck, Request reque
 
     static ReviewBatch files(List<Patch> patches, Request request) {
         return new ReviewBatch(patches, false, request);
+    }
+
+    // A single patch has an unambiguous citation. Larger requests need one explicit row per file.
+    static List<String> primaryIds(List<String> criteria, int count) {
+        if (count == 1) return criteria;
+        var ids = new ArrayList<>(criteria);
+        for (int file = 1; file <= count; file++) ids.add("F" + file);
+        return List.copyOf(ids);
+    }
+
+    static boolean citesFile(Map<String, DiffReview.Note> notes, int count, int local, int number) {
+        if (count == 1) {
+            return notes.values().stream().anyMatch(note -> note.file() == number &&
+                    (note.finding() || note.rating() == ReviewScore.PASS));
+        }
+        var note = notes.get("F" + local);
+        return note != null && note.file() == number &&
+                note.rating() != ReviewScore.NOT_APPLICABLE;
+    }
+
+    static boolean reusable(Map<String, DiffReview.Note> notes, int count) {
+        for (var note : notes.values()) {
+            if (note.needsVerification() || note.file() > count) return false;
+            if (note.rating() == ReviewScore.PASS && note.file() == 0) return false;
+        }
+        for (int file = 1; file <= count; file++) {
+            if (!citesFile(notes, count, file, file)) return false;
+        }
+        return true;
     }
 
     Map<String, DiffReview.Note> globalReferences(Map<String, DiffReview.Note> notes, List<String> paths) {

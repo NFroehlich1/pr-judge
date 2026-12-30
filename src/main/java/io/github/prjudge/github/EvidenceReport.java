@@ -1,6 +1,6 @@
 package io.github.prjudge.github;
 
-import io.github.prjudge.ai.DiffReview;
+import io.github.prjudge.ai.OpenAiReview;
 import io.github.prjudge.ai.ReviewContext;
 import io.github.prjudge.domain.ReviewPlan;
 import io.github.prjudge.domain.ReviewScore;
@@ -50,7 +50,7 @@ public final class EvidenceReport {
     record Detection(int matches, int detected, int expected) {}
 
     public static Path export(ReviewPlan plan, Path checkout, Path directory) throws IOException, InterruptedException {
-        var store = new ReviewStore(directory, plan, DiffReview.EXTERNAL_ENGINE);
+        var store = new ReviewStore(directory, plan, OpenAiReview.PROFILE.engine());
         var id = plan.repositoryId() + "-" + plan.number();
         var archive = store.archive();
         var current = archive.runs().reversed().stream().filter(store::matches).findFirst();

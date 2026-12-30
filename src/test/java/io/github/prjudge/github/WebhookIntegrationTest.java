@@ -3,6 +3,8 @@ package io.github.prjudge.github;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.prjudge.ai.DiffReview;
+import io.github.prjudge.ai.OpenAiReview;
+import io.github.prjudge.ai.ProviderProfile;
 import io.github.prjudge.ai.DiffReview.Note;
 import io.github.prjudge.ai.Patch;
 import io.github.prjudge.ai.ReviewContext;
@@ -55,7 +57,7 @@ class WebhookIntegrationTest {
     };
     private final DiffReview review = new DiffReview(localModel);
     private final DiffReview externalReview = new DiffReview(new DiffReview.Model() {
-        public boolean external() { return true; }
+        public ProviderProfile profile() { return OpenAiReview.PROFILE; }
 
         public Map<String, Note> inspect(List<Patch> files, List<String> ids)
                 throws IOException, InterruptedException {
@@ -73,8 +75,10 @@ class WebhookIntegrationTest {
     private PublicKey publicKey;
     private HttpServer github;
     private WebhookServer bot;
+    private GitHubEvents events;
+    private Path inbox;
     private GitHubApi apiClient;
-    private JsonNode lastPublished;
+    private volatile JsonNode lastPublished;
     private String checkIdentity;
 
     @BeforeEach
@@ -90,8 +94,9 @@ class WebhookIntegrationTest {
         github.start();
         URI api = URI.create("http://127.0.0.1:" + github.getAddress().getPort());
         apiClient = new GitHubApi(api, credentials);
-        var events = new GitHubEvents(apiClient, Map.of("41", POLICY), review);
-        bot = new WebhookServer(local, SECRET, events);
+        events = new GitHubEvents(apiClient, Map.of("41", POLICY), review);
+        inbox = folder;
+        bot = new WebhookServer(local, SECRET, events, inbox);
         bot.start();
     }
 
@@ -142,7 +147,7 @@ class WebhookIntegrationTest {
 
     private DiffReview passingRepositoryReviewer() {
         return new DiffReview(new DiffReview.Model() {
-            public boolean external() { return true; }
+            public ProviderProfile profile() { return OpenAiReview.PROFILE; }
 
             public List<String> primaryRows(List<String> categories) {
                 return ReviewContext.categoryNames().keySet().stream()
@@ -173,7 +178,7 @@ class WebhookIntegrationTest {
         assertTrue(output.contains("51 passed"));
         poller.poll(apiClient, externalReview, folder);
         assertEquals(1, analyses);
-        var history = Files.readString(folder.resolve("review-41-7.json"));
+        var history = Files.readString(folder.resolve("state-41-7.json"));
         assertFalse(history.contains("+int x"));
         assertFalse(history.contains(INSTALLATION_TOKEN));
         var report = new ReviewStore(folder, PLAN, externalReview.engine());
@@ -201,8 +206,8 @@ class WebhookIntegrationTest {
         var store = new ReviewStore(folder, PLAN, "current");
         var context = store.load();
         var patch = new Patch("src/App.java", "+int x");
-        externalReview.review(POLICY, List.of(patch), () -> {}, context);
-        store.save(context);
+        var initialResult = externalReview.review(POLICY, List.of(patch), () -> {}, context);
+        store.record(100, context, initialResult, 20);
         var clean = new DiffReview((files, rows) -> {
             var result = new LinkedHashMap<String, Note>();
             for (var id : rows) result.put(id, new Note("2", 1, "Looks good.", ""));
@@ -251,9 +256,9 @@ class WebhookIntegrationTest {
     @Test
     void failedLocalPublicationRecordCannotGiveGitHubAGreenCheck(@TempDir Path folder) throws Exception {
         var poller = new PullRequestPoller(51, List.of(new PullRequestPoller.Target(19, 41, "team/device", POLICY)));
-        Files.createDirectory(folder.resolve("publication-41-7.json"));
+        Files.createDirectory(folder.resolve("state-41-7.json"));
         var clean = new DiffReview(new DiffReview.Model() {
-            public boolean external() { return true; }
+            public ProviderProfile profile() { return OpenAiReview.PROFILE; }
 
             public Map<String, Note> inspect(List<Patch> files, List<String> ids) {
                 var rows = new LinkedHashMap<String, Note>();
@@ -263,6 +268,22 @@ class WebhookIntegrationTest {
         });
         poller.poll(apiClient, clean, folder);
         nextResult("failure", "🔵 Analysis unavailable");
+    }
+
+    @Test
+    void busyPollerLeavesTheSamePrForItsOwner(@TempDir Path folder) throws Exception {
+        var target = new PullRequestPoller.Target(19, 41, "team/device", POLICY);
+        var poller = new PullRequestPoller(51, List.of(target));
+        Path lock = Files.createFile(folder.resolve("poll-41-7.lock"));
+        try (var channel = java.nio.channels.FileChannel.open(lock, java.nio.file.StandardOpenOption.WRITE);
+             var held = channel.lock()) {
+            poller.poll(apiClient, externalReview, folder);
+            assertEquals(0, analyses);
+            assertTrue(checks.isEmpty());
+        }
+        poller.poll(apiClient, externalReview, folder);
+        nextResult("failure", "🟡 Improvements suggested");
+        assertEquals(1, analyses);
     }
 
     @Test
@@ -311,7 +332,7 @@ class WebhookIntegrationTest {
         poller.poll(apiClient, externalReview);
         var error = nextResult("failure", "🔵 Analysis unavailable");
         assertTrue(error.at("/output/summary").asString().contains("gpt-6.3-astra"));
-        assertTrue(checkIdentity.startsWith("diff-v10/gpt-6.3-astra/"));
+        assertTrue(checkIdentity.startsWith("diff-v11/gpt-6.3-astra/"));
         poller.poll(apiClient, externalReview);
         assertEquals(2, analyses);
         assertTrue(checks.isEmpty());
@@ -348,6 +369,27 @@ class WebhookIntegrationTest {
     }
 
     @Test
+    void newerAttemptOnSameCommitSuppressesOldPublicationAndHistory(@TempDir Path folder) throws Exception {
+        var poller = new PullRequestPoller(51, List.of(new PullRequestPoller.Target(19, 41, "team/device", POLICY)));
+        var late = new DiffReview(new DiffReview.Model() {
+            public ProviderProfile profile() { return OpenAiReview.PROFILE; }
+
+            public Map<String, Note> inspect(List<Patch> files, List<String> ids) {
+                lastPublished = runningCheck(101, java.time.Instant.now().toString());
+                var rows = new LinkedHashMap<String, Note>();
+                for (String id : ids) rows.put(id, new Note("2", 1, "Verified synthetic review.", ""));
+                return rows;
+            }
+        });
+        poller.poll(apiClient, late, folder);
+        assertTrue(checks.isEmpty());
+        assertEquals(101, lastPublished.path("id").asLong());
+        var store = new ReviewStore(folder, PLAN, late.engine());
+        assertNull(store.previous());
+        assertTrue(store.archive().runs().isEmpty());
+    }
+
+    @Test
     void onlyCompleteGreenFeedbackSucceeds() throws Exception {
         var target = new PullRequestPoller.Target(19, 41, "team/device", POLICY);
         var poller = new PullRequestPoller(51, List.of(target));
@@ -368,6 +410,50 @@ class WebhookIntegrationTest {
         new PullRequestPoller(52, List.of(target)).poll(apiClient, review);
         nextResult("failure", "🟡 Improvements suggested");
         assertThrows(IllegalArgumentException.class, () -> new PullRequestPoller(51, List.of(target, target)));
+    }
+
+    @Test
+    void pendingWebhookSurvivesRestartAndCompletedDeliveryStaysDeduplicated() throws Exception {
+        bot.close();
+        var job = new GitHubEvents.Job("recover", "pull_request", 19, 41, "team/device", 7, "");
+        try (var queue = new DeliveryQueue(inbox, events::process)) {
+            assertEquals(202, queue.enqueue(job));
+            assertEquals(204, queue.enqueue(job));
+            assertThrows(IOException.class, () -> new DeliveryQueue(inbox, events::process));
+        }
+        bot = new WebhookServer(local, SECRET, events, inbox);
+        bot.start();
+        nextResult("failure", "🟡 Improvements suggested");
+        bot.close();
+        bot = new WebhookServer(local, SECRET, events, inbox);
+        bot.start();
+        assertEquals(204, post("pull_request", "opened", "recover", null));
+        assertEquals(1, analyses);
+        String saved = Files.readString(inbox.resolve("webhooks.json"));
+        assertFalse(saved.contains(INSTALLATION_TOKEN));
+        assertFalse(saved.contains("int x"));
+    }
+
+    @Test
+    void failedDeliveryIsRetriedAndOtherRepositoriesCanRun(@TempDir Path dir) throws Exception {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var other = new CountDownLatch(1);
+        var recovered = new CountDownLatch(1);
+        try (var queue = new DeliveryQueue(dir, job -> {
+            if (job.repository() == 45) {
+                other.countDown();
+                return;
+            }
+            if (!other.await(3, TimeUnit.SECONDS)) throw new AssertionError("Blocked repository");
+            if (attempts.incrementAndGet() == 1) throw new IOException("Synthetic interruption");
+            recovered.countDown();
+        })) {
+            queue.start();
+            assertEquals(202, queue.enqueue(new GitHubEvents.Job("a", "pull_request", 19, 41, "team/device", 7, "")));
+            assertEquals(202, queue.enqueue(new GitHubEvents.Job("b", "pull_request", 19, 45, "team/other", 9, "")));
+            assertTrue(recovered.await(6, TimeUnit.SECONDS));
+            assertEquals(2, attempts.get());
+        }
     }
 
     @Test
@@ -498,7 +584,8 @@ class WebhookIntegrationTest {
                 assertEquals("PR Judge / Merge Gate", data.path("name").asString());
                 assertEquals(HEAD, data.path("head_sha").asString());
                 checkIdentity = data.path("external_id").asString();
-                yield Map.of("id", 100);
+                lastPublished = runningCheck(100, java.time.Instant.now().toString());
+                yield Map.of("id", 100, "app", Map.of("id", 51));
             }
             case CHECKS + "/100", CHECKS + "/101" -> {
                 assertEquals("PATCH", exchange.getRequestMethod());

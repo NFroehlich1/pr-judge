@@ -32,10 +32,15 @@ public final class ReviewContext {
         }
     }
 
+    public static final String FILE_CHECK = "File inspection";
+    public static final String REUSED_FILE_CHECK = "Reused file inspection";
+
+    public record Usage(int inputTokens, int outputTokens) {}
+
     public record Evidence(String criterion, String component, String method, Note result) {}
 
     private final List<Evidence> observations = new ArrayList<>();
-    private final List<OpenAiReview.Usage> usage = new ArrayList<>();
+    private final List<Usage> usage = new ArrayList<>();
 
     void observe(String criterion, String component, String method, Note result) {
         observations.add(new Evidence(criterion, component, method, result));
@@ -49,11 +54,11 @@ public final class ReviewContext {
         return Map.copyOf(resolved);
     }
 
-    void generation(OpenAiReview.Usage counts) {
+    void generation(Usage counts) {
         usage.add(counts);
     }
 
-    public List<OpenAiReview.Usage> usage() {
+    public List<Usage> usage() {
         return List.copyOf(usage);
     }
 
@@ -71,6 +76,7 @@ public final class ReviewContext {
 
     private Snapshot previous;
     private final Snapshot repositoryBaseline;
+    private final Map<String, List<String>> links;
     private final String tests;
     private final Map<String, Map<String, Note>> priorBatches;
     private final Map<String, Map<String, Note>> batches = new LinkedHashMap<>();
@@ -100,27 +106,33 @@ public final class ReviewContext {
 
     public ReviewContext(Snapshot previous, String tests, Map<String, Map<String, Note>> priorBatches,
                          Snapshot repositoryBaseline) {
+        this(previous, tests, priorBatches, repositoryBaseline, Map.of());
+    }
+
+    public ReviewContext(Snapshot previous, String tests, Map<String, Map<String, Note>> priorBatches,
+                         Snapshot repositoryBaseline, Map<String, List<String>> links) {
+        this.links = Map.copyOf(links);
         this.repositoryBaseline = repositoryBaseline;
         this.previous = previous;
         this.tests = tests;
         this.priorBatches = previous == null || !tests.isEmpty() ? Map.of() : Map.copyOf(priorBatches);
     }
 
+    Map<String, List<String>> links() {
+        return links;
+    }
+
     public Map<String, Map<String, Note>> reusableBatches() {
         return complete && tests.isEmpty() ? Map.copyOf(batches) : Map.of();
     }
 
-    void remember(String key, Map<String, Note> notes) {
-        if (notes.values().stream().noneMatch(Note::needsVerification)) batches.put(key, Map.copyOf(notes));
+    void remember(String key, Map<String, Note> notes, int files) {
+        if (ReviewBatch.reusable(notes, files)) batches.put(key, Map.copyOf(notes));
     }
 
     ReviewBatch reuse(String key, List<Patch> files) {
         var notes = priorBatches.get(key);
-        if (notes == null) return null;
-        for (Note note : notes.values()) {
-            if (note.needsVerification() || note.file() > files.size()) return null;
-            if (note.rating() == ReviewScore.PASS && note.file() == 0) return null;
-        }
+        if (notes == null || !ReviewBatch.reusable(notes, files.size())) return null;
         reused.add(files);
         batches.put(key, notes);
         return ReviewBatch.files(files, () -> notes);
@@ -129,6 +141,10 @@ public final class ReviewContext {
     String method(ReviewBatch batch) {
         if (batch.crossCheck()) return "Cross-component inspection";
         return reused.contains(batch.patches()) ? "Reused patch inspection" : "Patch inspection";
+    }
+
+    String fileMethod(ReviewBatch batch) {
+        return reused.contains(batch.patches()) ? REUSED_FILE_CHECK : FILE_CHECK;
     }
 
     void begin(List<Patch> source) throws ReviewBatch.Limit {

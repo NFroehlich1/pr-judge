@@ -39,7 +39,7 @@ class OpenAiReviewTest {
     private final AtomicInteger requests = new AtomicInteger();
     private final Map<String, Object> notes = new LinkedHashMap<>();
     private HttpServer server;
-    private OpenAiReview.Usage usage;
+    private ReviewContext.Usage usage;
     private OpenAiReview model;
     private DiffReview review;
     private final List<JsonNode> generations = new CopyOnWriteArrayList<>();
@@ -113,7 +113,9 @@ class OpenAiReviewTest {
         assertEquals(commit, json.at("/index/commit").asString());
         assertEquals(4, json.at("/index/fileHashes").size());
         assertEquals(2, json.path("exclusions").size());
-        assertEquals(147, json.path("observations").size());
+        assertEquals(149, json.path("observations").size());
+        assertEquals(2, json.path("observations").valueStream()
+                .filter(row -> row.path("method").asString().equals("File inspection")).count());
         assertEquals(1, json.at("/snapshot/open").size());
         assertFalse(Files.readString(report).contains("export const"));
         assertEquals(result, BaselineScan.run(checkout, dir, model));
@@ -262,6 +264,22 @@ class OpenAiReviewTest {
     }
 
     @Test
+    void committedLinksKeepChangedCallersTogetherWithoutAddingFilesOrRequests() throws Exception {
+        var first = new Patch("First.java", "a".repeat(35_000));
+        var api = new Patch("Api.java", "b".repeat(35_000));
+        var caller = new Patch("Caller.java", "c".repeat(15_000));
+        var graph = Map.of("Caller.java", List.of("Api.java", "Untouched.java"));
+        var context = new ReviewContext(null, "", Map.of(), null, graph);
+        var result = review.review(POLICY, List.of(first, api, caller), () -> {}, context);
+        assertEquals(APPROVED, result.status());
+        assertEquals(3, generations.size());
+        assertFalse(generations.getFirst().path("input").asString().contains("c".repeat(100)));
+        assertTrue(generations.get(1).path("input").asString().contains("b".repeat(100)));
+        assertTrue(generations.get(1).path("input").asString().contains("c".repeat(100)));
+        assertTrue(generations.stream().noneMatch(r -> r.toString().contains("Untouched.java")));
+    }
+
+    @Test
     void groupsRelatedFilesAndChecksInteractionsBeforeOneCombinedVerdict() throws Exception {
         var first = new LinkedHashMap<>(notes);
         first.put("A08", observation("DEFECT", 2, "Validate duplicate rows."));
@@ -276,8 +294,8 @@ class OpenAiReviewTest {
         var result = review.review(POLICY, largePullRequest(), () -> {}, context);
         assertEquals(FAILED, result.status());
         assertEquals(6, requests.get());
-        assertEquals(96_000, context.usage().stream().mapToInt(OpenAiReview.Usage::inputTokens).sum());
-        assertEquals(1_500, context.usage().stream().mapToInt(OpenAiReview.Usage::outputTokens).sum());
+        assertEquals(96_000, context.usage().stream().mapToInt(ReviewContext.Usage::inputTokens).sum());
+        assertEquals(1_500, context.usage().stream().mapToInt(ReviewContext.Usage::outputTokens).sum());
         assertTrue(context.observations().stream().anyMatch(row ->
                 row.component().equals("client.js") && row.method().equals("Cross-component inspection")));
         assertEquals(3, generations.size());
@@ -295,6 +313,41 @@ class OpenAiReviewTest {
         assertEquals(1, summary.lines().filter(line -> line.contains("Validate duplicate rows.")).count());
         assertTrue(summary.contains("| Q09 | Security & Privacy | 🔴 0 |"));
         assertEquals(1, summary.lines().filter("### Scorecard"::equals).count());
+    }
+
+    @Test
+    void interactionScopeCannotInventOrDischargeDependencyObligations() throws Exception {
+        var files = List.of(new Patch("pom.xml", "+v2"), new Patch("App.java", "+getFirst()"));
+        var cross = interactions();
+        cross.put("Q15", observation("UNRELATED", 0, ""));
+        tokenCountOverflows = 1;
+        replies.addAll(List.of(notes, notes, cross));
+        var split = review.review(POLICY, files);
+        assertEquals(APPROVED, split.status());
+        assertTrue(split.summary().contains("| Q15 | Dependency Management | 🟢 2 |"));
+        assertEquals(APPROVED, review.review(POLICY, files).status());
+    }
+
+    @Test
+    void aPassingInteractionCannotHideAMissingPrimaryComparison() throws Exception {
+        var manifest = new LinkedHashMap<>(notes);
+        manifest.replaceAll((key, value) -> key.startsWith("Q15.") ? observation("UNRELATED", 0, "") : value);
+        replies.addAll(List.of(manifest, notes, interactions()));
+        tokenCountOverflows = 1;
+        var result = review.review(POLICY, List.of(new Patch("pom.xml", "+v2"), new Patch("App.java", "+getFirst()")));
+        assertEquals(UNVERIFIED, result.status());
+        assertTrue(result.summary().contains("| Q15 | Dependency Management | 🔵 ? |"));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"DEFECT,FAILED", "IMPROVEMENT,CHANGES_REQUIRED", "UNCLEAR,UNVERIFIED"})
+    void interactionRisksStillBlockApproval(String verdict, io.github.prjudge.domain.ReviewStatus status) throws Exception {
+        var cross = interactions();
+        cross.put("Q15", observation(verdict, 1, "Verify consumer versions."));
+        replies.addAll(List.of(notes, notes, cross));
+        tokenCountOverflows = 1;
+        var result = review.review(POLICY, List.of(new Patch("pom.xml", "+v2"), new Patch("App.java", "+getFirst()")));
+        assertEquals(status, result.status());
     }
 
     @Test
@@ -373,7 +426,7 @@ class OpenAiReviewTest {
         var result = review.review(POLICY, PATCHES);
         assertEquals(CHANGES_REQUIRED, result.status());
         assertTrue(result.summary().contains("Rename the duration."));
-        assertEquals(new OpenAiReview.Usage(32_000, 500), usage);
+        assertEquals(new ReviewContext.Usage(32_000, 500), usage);
         assertEquals(2, requests.get());
         assertEquals("gpt-6.3-astra", generated.path("model").asString());
         for (String key : List.of("model", "instructions", "input", "text")) {
@@ -625,6 +678,20 @@ class OpenAiReviewTest {
     }
 
     @Test
+    void crossCheckAndCacheCannotCoverAMiscitedFile() throws Exception {
+        var wrong = new LinkedHashMap<>(notes);
+        wrong.put("F2", observation("PASS", 1, ""));
+        replies.addAll(List.of(wrong, notes, interactions()));
+        var context = new ReviewContext();
+        var result = review.review(POLICY, largePullRequest(), () -> {}, context);
+        assertEquals(UNVERIFIED, result.status());
+        assertTrue(result.summary().contains("serviceTest.java"));
+        assertEquals(1, context.reusableBatches().size());
+        assertTrue(generations.getFirst().at("/text/format/schema/properties").has("F2"));
+        assertFalse(generated.at("/text/format/schema/properties").has("F1"));
+    }
+
+    @Test
     void unchangedBatchCanBeReusedButInteractionsMustBeRechecked() throws Exception {
         var first = new ReviewContext();
         assertEquals(APPROVED, review.review(POLICY, largePullRequest(), () -> {}, first).status());
@@ -717,7 +784,10 @@ class OpenAiReviewTest {
                 generations.add(request);
                 var standard = request.path("instructions").asString().contains("Cross-component check")
                         ? interactions() : notes;
-                var reply = index < replies.size() ? replies.get(index) : standard;
+                var reply = new LinkedHashMap<>(index < replies.size() ? replies.get(index) : standard);
+                for (String id : request.at("/text/format/schema/properties").propertyNames()) {
+                    if (id.startsWith("F")) reply.putIfAbsent(id, observation("PASS", Integer.parseInt(id.substring(1)), ""));
+                }
                 var text = Map.of("type", contentType, "text", MAPPER.writeValueAsString(reply));
                 var message = Map.of("type", "message", "role", "assistant", "status", "completed", "content", List.of(text));
                 body = Map.of("status", completion, "output", List.of(Map.of("type", "reasoning"), message),

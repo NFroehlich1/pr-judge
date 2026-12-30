@@ -122,13 +122,19 @@ flowchart TD
     Diff --> Ready{"Complete and within limits?"}
     Ready -->|No| Gap["Report incomplete evidence"]
     Ready -->|Yes| Review["Review the diff with the selected model"]
-    Review --> Evidence["Validate answers and check prior findings where available"]
+    Review --> Evidence["Check file citations, criteria and previous findings"]
     Evidence --> Gate["Apply the quality gate"]
-    Gate --> Current{"Head and base still current?"}
+    Gate --> Current{"Revision and check run still current?"}
     Gap --> Current
     Current -->|No| Discard["Discard stale review"]
     Current -->|Yes| Publish["Publish PR Judge / Merge Gate"]
 ```
+
+### What counts as evidence
+
+Each text file needs a citation in a primary review. When a request contains several files, both adapters ask for a separate correctness assessment of each one. The local file number must match the requested file. For example, 147 answers about a controller leave an uncited billing change unverified. A citation establishes which file the reviewer addressed. It cannot prove the reviewer understood every line.
+
+PR Judge combines the primary observations into one assessment of the diff. A separate interaction review can flag a defect, a suggested change or missing evidence. If it finds no relevant interaction between a dependency update and a caller, Q15 keeps the primary dependency assessment. A passing interaction cannot supply a missing dependency comparison.
 
 ### Reading the scorecard
 
@@ -486,7 +492,7 @@ This is a review guide. Provide build output and size measurements separately wh
 
 ## When can a review be reused?
 
-A [repository scan](#scan-a-repository) is optional. Polling reviews the supplied diff and keeps all required criteria even when a baseline is available. The OpenAI polling worker can save model calls in two situations.
+A [repository scan](#scan-a-repository) is optional. Polling reviews the supplied diff and keeps all required criteria even when a baseline is available. A matching baseline can help the planner put a changed caller beside a changed dependency when both fit. All text patches still need a primary review. The OpenAI polling worker can save model calls in two situations.
 
 ```mermaid
 flowchart TD

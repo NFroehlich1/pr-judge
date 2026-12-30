@@ -43,7 +43,7 @@ class OllamaTest {
         server.createContext("/api/chat", exchange -> {
             try (exchange) {
                 request = MAPPER.readTree(exchange.getRequestBody());
-                boolean initialPass = request.at("/format/required").size() == 16;
+                boolean initialPass = request.at("/format/properties").has("Q16");
                 String reply = initialPass ? content : verification;
                 if (initialPass) firstRequest = request;
                 var response = Map.of("done", true, "done_reason", finishReason, "prompt_eval_count", 800,
@@ -70,6 +70,23 @@ class OllamaTest {
         assertEquals(UNVERIFIED, reviewer.review(POLICY, List.of(over)).status());
         assertNull(request);
         assertEquals(APPROVED, reviewer.review(POLICY, List.of(exact)).status());
+    }
+
+    @Test
+    void localFileRowsRequireMatchingCitationsEvenAfterVerification() throws Exception {
+        var files = List.of(PATCHES.getFirst(), new Patch("Totals.java", "+return total;"));
+        var initial = (ObjectNode) MAPPER.readTree(content);
+        initial.set("F1", initial.get("Q01"));
+        initial.set("F2", initial.get("Q01"));
+        content = MAPPER.writeValueAsString(initial);
+        var missing = reviewer.review(POLICY, files);
+        assertEquals(UNVERIFIED, missing.status());
+        assertTrue(missing.summary().contains("Totals.java"));
+        assertEquals(2, firstRequest.at("/format/properties/F2/properties/file/enum/0").asInt());
+        initial.set("F2", MAPPER.valueToTree(Map.of("file", 2, "verdict", "PASS",
+                "evidence", "Returns the computed total.", "fix", "")));
+        content = MAPPER.writeValueAsString(initial);
+        assertEquals(APPROVED, reviewer.review(POLICY, files).status());
     }
 
     @Test

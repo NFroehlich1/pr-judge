@@ -18,14 +18,20 @@ public enum ReviewStatus {
         return this == APPROVED;
     }
 
-    public static ReviewStatus forAttempt(boolean current, String phase, ReviewStatus assessment) {
-        if (!current) return STALE;
-        return switch (phase) {
-            case "QUEUED" -> PENDING;
-            case "EXECUTING" -> RUNNING;
-            case "CANCELLED" -> CANCELLED;
-            case "COMPLETE" -> assessment == null ? UNVERIFIED : assessment;
-            default -> ERROR;
-        };
+    public record Attempt(String key, long id) {
+        public Attempt {
+            if (key.isBlank() || id <= 0) throw new IllegalArgumentException("Invalid attempt");
+        }
+
+        public ReviewStatus resolve(Attempt active, String phase, ReviewStatus assessment) {
+            if (!equals(active)) return STALE;
+            return switch (phase) {
+                case "QUEUED" -> PENDING;
+                case "EXECUTING" -> RUNNING;
+                case "CANCELLED" -> CANCELLED;
+                case "COMPLETE" -> assessment == null ? UNVERIFIED : assessment;
+                default -> ERROR;
+            };
+        }
     }
 }

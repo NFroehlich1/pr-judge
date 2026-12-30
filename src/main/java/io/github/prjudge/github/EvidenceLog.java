@@ -1,7 +1,7 @@
 package io.github.prjudge.github;
 
 import io.github.prjudge.ReviewSession;
-import io.github.prjudge.ai.OpenAiReview.Usage;
+import io.github.prjudge.ai.ReviewContext.Usage;
 import io.github.prjudge.ai.ReviewContext.Evidence;
 import io.github.prjudge.ai.ReviewContext.Issue;
 import io.github.prjudge.ai.ReviewContext.Snapshot;

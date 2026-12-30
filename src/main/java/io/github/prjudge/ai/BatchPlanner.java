@@ -5,6 +5,8 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.HashMap;
+import java.util.Map;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -14,6 +16,8 @@ enum BatchPlanner {
 
     private final int maxBatches;
     static final int BATCH_BYTES = 64 * 1024;
+    // Reserve output space for file assessments alongside the full catalogue.
+    private static final int MAX_PRIMARY_FILES = 40;
     private static final int MIN_EXCERPT_BYTES = 64;
 
     BatchPlanner(int maxBatches) {
@@ -34,8 +38,8 @@ enum BatchPlanner {
         }
     }
 
-    List<List<Patch>> group(List<Patch> source) throws ReviewBatch.Limit {
-        if (bytes(source) <= BATCH_BYTES) return List.of(source);
+    List<List<Patch>> group(List<Patch> source, Map<String, List<String>> links) throws ReviewBatch.Limit {
+        if (source.size() <= MAX_PRIMARY_FILES && bytes(source) <= BATCH_BYTES) return List.of(source);
         var families = new LinkedHashMap<String, List<Patch>>();
         for (Patch patch : source) {
             if (patch.sizeBytes() > BATCH_BYTES) {
@@ -45,7 +49,7 @@ enum BatchPlanner {
         }
         var groups = new ArrayList<List<Patch>>();
         for (var family : families.values()) {
-            if (bytes(family) <= BATCH_BYTES) groups.add(family);
+            if (family.size() <= MAX_PRIMARY_FILES && bytes(family) <= BATCH_BYTES) groups.add(family);
             else family.forEach(patch -> groups.add(List.of(patch)));
         }
         // Pack large related groups first so small supporting files can fill the gaps.
@@ -53,7 +57,8 @@ enum BatchPlanner {
         var batches = new ArrayList<List<Patch>>();
         for (var group : groups) {
             int size = bytes(group);
-            var destination = batches.stream().filter(batch -> bytes(batch) + size <= BATCH_BYTES)
+            var destination = batches.stream().filter(batch -> batch.size() + group.size() <= MAX_PRIMARY_FILES
+                    && bytes(batch) + size <= BATCH_BYTES)
                     .findFirst().orElse(null);
             if (destination == null) {
                 requireCapacity(batches.size() + 1);
@@ -62,7 +67,43 @@ enum BatchPlanner {
             }
             destination.addAll(group);
         }
+        if (!links.isEmpty()) alignCallers(batches, links);
         return batches;
+    }
+
+    // Only move a caller when more of its changed dependencies fit alongside it.
+    // The graph never adds a file, drops a review or opens another batch.
+    private static void alignCallers(List<List<Patch>> batches, Map<String, List<String>> links) {
+        var location = new HashMap<String, Integer>();
+        var sizes = new int[batches.size()];
+        for (int i = 0; i < batches.size(); i++) {
+            for (var file : batches.get(i)) location.put(file.file(), i);
+            sizes[i] = bytes(batches.get(i));
+        }
+        var files = batches.stream().flatMap(List::stream).toList();
+        for (var file : files) {
+            var dependencies = links.get(file.file());
+            if (dependencies == null || dependencies.isEmpty()) continue;
+            int from = location.get(file.file());
+            if (batches.get(from).size() == 1) continue;
+            var counts = new int[batches.size()];
+            for (String path : dependencies) {
+                var group = location.get(path);
+                if (group != null) counts[group]++;
+            }
+            int best = from;
+            int size = file.sizeBytes();
+            for (int i = 0; i < batches.size(); i++) {
+                if (counts[i] > counts[best] && batches.get(i).size() < MAX_PRIMARY_FILES
+                        && sizes[i] + size <= BATCH_BYTES) best = i;
+            }
+            if (best == from) continue;
+            batches.get(from).remove(file);
+            batches.get(best).add(file);
+            location.put(file.file(), best);
+            sizes[from] -= size;
+            sizes[best] += size;
+        }
     }
 
     private static String family(String file) {

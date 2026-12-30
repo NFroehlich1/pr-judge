@@ -3,7 +3,7 @@ package io.github.prjudge.ai;
 import io.github.prjudge.domain.ReviewScore;
 import io.github.prjudge.domain.Decision;
 import io.github.prjudge.domain.ReviewStatus;
-import io.github.prjudge.domain.ReviewReport.Change;
+import io.github.prjudge.domain.DiffAssessment;
 import io.github.prjudge.domain.ReviewReport.Observation;
 import io.github.prjudge.ai.DiffReview.Note;
 import io.github.prjudge.ai.ReviewContext.Issue;
@@ -17,12 +17,13 @@ import java.util.Set;
 
 final class Feedback {
     private final List<String> paths;
-    private final Map<String, Note> worst = new LinkedHashMap<>();
+    private final DiffAssessment assessment;
     private final Map<String, Set<Note>> findings = new LinkedHashMap<>();
     private int fileBatches;
     private boolean checkedInteractions;
 
-    Feedback(List<Patch> source) {
+    Feedback(List<Patch> source, DiffAssessment assessment) {
+        this.assessment = assessment;
         this.paths = source.stream().map(Patch::file).toList();
     }
 
@@ -30,32 +31,51 @@ final class Feedback {
         return paths;
     }
 
-    Change addBatch(ReviewBatch batch, Map<String, Note> notes, ReviewContext context) {
+    void addBatch(ReviewBatch batch, Map<String, Note> notes, ReviewContext context) {
         if (batch.crossCheck()) checkedInteractions = true;
         else fileBatches++;
         var files = batch.patches().stream().map(Patch::file).toList();
         var observations = new LinkedHashMap<String, Observation>();
         String method = context.method(batch);
         notes.forEach((id, note) -> {
+            boolean fileRow = id.startsWith("F");
+            String criterion = fileRow ? "Q01" : id;
             String component = note.file() == 0 ? "" : paths.get(note.file() - 1);
-            context.observe(id, component, method, note);
-            record(id, note, observations, context);
+            context.observe(criterion, component, fileRow ? context.fileMethod(batch) : method, note);
+            record(criterion, note, observations, context);
         });
-        if (!batch.crossCheck()) {
-            for (var issue : context.outstanding()) {
-                if (files.contains(issue.path())) {
-                    var prior = issue.note().atFile(paths.indexOf(issue.path()) + 1);
-                    context.observe(issue.category(), issue.path(), "Unresolved finding", prior);
-                    record(issue.category(), prior, observations, context);
-                }
+        if (batch.crossCheck()) {
+            assessment.interactions(observations);
+            return;
+        }
+        var cited = new LinkedHashSet<String>();
+        for (int index = 0; index < files.size(); index++) {
+            String path = files.get(index);
+            int number = paths.indexOf(path) + 1;
+            if (ReviewBatch.citesFile(notes, files.size(), index + 1, number)) {
+                cited.add(path);
+            } else {
+                var gap = new Note("?", number, "Missing primary file evidence.", "Review this file directly.");
+                context.observe("Q01", path, ReviewContext.FILE_CHECK, gap);
+                record("Q01", gap, observations, context);
             }
         }
-        return new Change(files, observations);
+        for (var issue : context.outstanding()) {
+            if (files.contains(issue.path())) {
+                var prior = issue.note().atFile(paths.indexOf(issue.path()) + 1);
+                context.observe(issue.category(), issue.path(), "Unresolved finding", prior);
+                record(issue.category(), prior, observations, context);
+            }
+        }
+        assessment.primary(files, cited, observations);
+    }
+
+    Decision decide() {
+        return assessment.decide(paths);
     }
 
     private void record(String id, Note note, Map<String, Observation> observations, ReviewContext context) {
         String category = Rubric.category(id);
-        worst.merge(category, note, Feedback::moreSevere);
         if (note.needsVerification()) {
             findings.computeIfAbsent(id, key -> new LinkedHashSet<>()).add(note);
         }
@@ -68,10 +88,6 @@ final class Feedback {
 
     private Issue issue(String id, Note note) {
         return new Issue(note.file() == 0 ? "" : paths.get(note.file() - 1), id, note);
-    }
-
-    private static Note moreSevere(Note first, Note second) {
-        return second.rating().moreSevereThan(first.rating()) ? second : first;
     }
 
     String render(Decision decision, List<String> ids, List<Patch> patches, ReviewContext context) {
@@ -120,9 +136,10 @@ final class Feedback {
                 .append("| ID | Category | Score |\n| --- | --- | --- |\n");
         for (String id : ids) {
             var note = scorecardRow(id);
+            var rating = ReviewScore.fromCode(note.score());
             text.append("| ").append(id).append(" | ").append(Rubric.NAMES.get(id));
-            if (note.rating() == ReviewScore.NOT_APPLICABLE) text.append(" · ").append(plain(note.evidence()));
-            text.append(" | ").append(light(note.rating())).append(" ").append(note.score()).append(" |\n");
+            if (rating == ReviewScore.NOT_APPLICABLE) text.append(" · ").append(plain(note.evidence()));
+            text.append(" | ").append(light(rating)).append(" ").append(note.score()).append(" |\n");
         }
         return text.toString();
     }
@@ -148,11 +165,15 @@ final class Feedback {
         if (!fixes.isEmpty()) text.append("**Next step**  \n").append(String.join(" ", fixes)).append("\n\n");
     }
 
-    private Note scorecardRow(String id) {
-        Note row = worst.get(id);
+    private Observation scorecardRow(String id) {
+        var row = assessment.score(id);
         if (!id.equals("Q09")) return row;
-        for (var entry : worst.entrySet()) {
-            if (entry.getKey().startsWith("A")) row = moreSevere(row, entry.getValue());
+        for (String risk : Rubric.NAMES.keySet()) {
+            if (!risk.startsWith("A")) continue;
+            var entry = assessment.score(risk);
+            if (entry != null && ReviewScore.fromCode(entry.score()).moreSevereThan(ReviewScore.fromCode(row.score()))) {
+                row = entry;
+            }
         }
         return row;
     }

@@ -22,7 +22,7 @@ class DecisionCasesTest {
     Stream<DynamicTest> contract() throws Exception {
         var spec = MAPPER.readTree(Files.readString(Path.of("spec/decision-cases.json")));
         var cases = spec.path("cases");
-        assertEquals(36, cases.size());
+        assertEquals(37, cases.size());
         return cases.valueStream().map(test -> DynamicTest.dynamicTest(test.path("name").asString(), () -> {
             var input = (ObjectNode) spec.path("baseline").deepCopy();
             merge(input, (ObjectNode) test.path("patch"));
@@ -36,8 +36,8 @@ class DecisionCasesTest {
 
     // Fixture defaults and shortcuts never enter the production report parser.
     private ReviewStatus run(JsonNode input) {
-        boolean current = input.path("activeKey").equals(input.path("runKey")) &&
-                input.path("activeAttempt").equals(input.path("runAttempt"));
+        var active = new Attempt(input.path("activeKey").asString(), input.path("activeAttempt").asLong());
+        var run = new Attempt(input.path("runKey").asString(), input.path("runAttempt").asLong());
         var outcomes = new ArrayList<Decision>();
         var planned = input.path("plannedChanges").valueStream().map(JsonNode::asString).toList();
         var reported = input.path("changes");
@@ -51,7 +51,11 @@ class DecisionCasesTest {
             var exclusions = change.path("approvedExclusions");
             apply(rows, change.path("scores"), exclusions);
             apply(rows, change.path("risks"), exclusions);
-            var report = new ReviewReport("test", List.of(new Change(plan.files(), rows)), Map.of());
+            List<String> citations = plan.files();
+            if (input.has("citedFiles")) {
+                citations = input.path("citedFiles").valueStream().map(JsonNode::asString).filter(id::equals).toList();
+            }
+            var report = new ReviewReport("test", List.of(new Change(citations, rows)), Map.of());
             try {
                 outcomes.add(new ReviewJudge().evaluate(plan, "test", report));
             } catch (IllegalArgumentException invalid) {
@@ -65,7 +69,7 @@ class DecisionCasesTest {
         if (input.path("openImprovement").asBoolean()) {
             outcomes.add(Decision.stop(CHANGES_REQUIRED, "Open improvement"));
         }
-        return ReviewStatus.forAttempt(current, input.path("phase").asString(), Decision.combine(outcomes).status());
+        return run.resolve(active, input.path("phase").asString(), Decision.combine(outcomes).status());
     }
 
     private void apply(Map<String, Observation> rows, JsonNode scores, JsonNode exclusions) {

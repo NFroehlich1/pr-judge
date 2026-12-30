@@ -26,6 +26,50 @@ class DiffReviewTest {
     }
 
     @Test
+    void allCategoriesCitingOnlyOneOfTwoFilesCannotPass() throws Exception {
+        var files = List.of(CODE, new Patch("Billing.java", "+return total;"));
+        var result = review.review(POLICY, files);
+        assertEquals(UNVERIFIED, result.status());
+        assertTrue(result.summary().contains("Billing.java"));
+        notes.put("F1", SOUND);
+        notes.put("F2", SOUND);
+        assertEquals(UNVERIFIED, review.review(POLICY, files).status());
+        notes.put("F2", new Note("2", 2, "Returns the invoice total.", ""));
+        assertEquals(APPROVED, review.review(POLICY, files).status());
+        notes.put("F2", new Note("?", 2, "No caller provided.", ""));
+        assertEquals(UNVERIFIED, review.review(POLICY, files).status());
+        notes.put("F2", new Note("0", 2, "Ignores tax.", "Add tax."));
+        assertEquals(FAILED, review.review(POLICY, files).status());
+    }
+
+    @Test
+    void evenASingleFileNeedsAPrimaryCitation() throws Exception {
+        notes.replaceAll((id, note) -> new Note("2", 0, "Generic pass.", ""));
+        var gap = review.review(POLICY, List.of(CODE));
+        assertEquals(UNVERIFIED, gap.status());
+        assertTrue(gap.summary().contains("| Q01 | Functional Correctness | 🔵 ? |"));
+    }
+
+    @Test
+    void providerIdentityIsIndependentOfTransportAndRetryPolicy() {
+        var provider = new DiffReview.Model() {
+            public ProviderProfile profile() {
+                return new ProviderProfile("private-model/v3", ProviderProfile.Boundary.LOCAL,
+                        ProviderProfile.Retry.PUBLICATION_ONLY, ProviderProfile.History.REVISION_STORE);
+            }
+
+            public Map<String, Note> inspect(List<Patch> patches, List<String> rows) {
+                return notes;
+            }
+        };
+        var custom = new DiffReview(provider);
+        assertEquals("private-model/v3", custom.engine());
+        assertEquals(ProviderProfile.Retry.PUBLICATION_ONLY, custom.profile().retry());
+        assertNotEquals(new DiffReview(new Ollama()).engine(), custom.engine());
+        assertThrows(IllegalArgumentException.class, () -> ProviderProfile.local("missing id"));
+    }
+
+    @Test
     void catalogueCoversQualityAndAllTenWebRisks() {
         assertEquals(26, Rubric.NAMES.size());
         assertTrue(Rubric.NAMES.keySet().containsAll(POLICY.requiredRows()));

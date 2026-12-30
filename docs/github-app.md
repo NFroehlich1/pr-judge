@@ -63,7 +63,7 @@ One invocation lists open PRs and checks the latest result from the installed ap
 
 ### OpenAI for public repositories
 
-The external reviewer requires a numbered text patch for every pass, defect and improvement. Only unclear or unrelated observations may use file zero. The response schema enforces this during generation, and the adapter still rejects unsupported passes. Installing the revision-aware engine (diff-v10) triggers a fresh review of each open PR on the selected public repositories.
+The external reviewer requires a numbered text patch for every pass, defect and improvement. Only unclear or unrelated observations may use file zero. The response schema enforces this during generation, and the adapter still rejects unsupported passes. The new OpenAI engine (diff-v11) and local engine (diff-v5) invalidate older checks. The first OpenAI poll after an upgrade can incur charges for every open PR. Previous baseline files stay on disk. Run a fresh scan to use baseline context with the new engine.
 
 To opt in, add a top-level `"openAiKeyFile": "/absolute/path/to/openai.key"` alongside `appId` in the private polling file. The setting applies to **every target in that file**. Use a separate list for local reviews. Removing the property returns polling to Ollama. An invalid key configuration stops the run. The webhook server continues to use Ollama.
 
@@ -72,6 +72,7 @@ Keep a dedicated API key outside the checkout in a private directory (mode 700).
 Before uploading a patch, polling verifies public visibility of both repositories and checks the revision again. The client submits numbered filenames and text patches, public criterion IDs and titles, a generic review prompt and an output schema. Follow-up reviews also include changed filenames, prior finding descriptions for files still present and optional operator test counts. A context check can resend selected patches and the questions they need to answer. The internal checklist stays local. The [token count](https://developers.openai.com/api/reference/resources/responses/subresources/input_tokens/methods/count) receives the input first. All primary batches and the interaction check must fit before the first [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create) generation. Each uses `store: false` and no tools. Polling rechecks both repositories and the revision before every upload. [OpenAI data controls](https://developers.openai.com/api/docs/guides/your-data) describe retention including abuse monitoring.
 
 - The model is [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) on the standard tier. The ceilings are 32,000 input tokens and 12,000 output tokens per generation. Usage counts appear in the local log when available.
+- Each multi-file primary request includes one extra file-specific answer per patch. Both providers use F1 for the first file, F2 for the second and so on. The reviewer must cite the corresponding file and explain its effect. Missing or misassigned evidence blocks approval. File-specific risks contribute to Q01. A single-file request needs a direct primary citation. Neither a prior finding nor an interaction excerpt can stand in for file evidence.
 - A small PR uses one generation. A fresh batched review uses three to five generations. Reused batches need no remote request. The larger scorecard may increase output tokens per generation. Each new revision, changed base or changed matching test record can incur a charge, including contributions from forks. There is no cumulative spending cap in this program. Monitor provider usage and protect public repositories against excessive requests.
 - A matching remote check never automatically repeats a paid generation. If GitHub missed the final write, the next poll retries the saved result after checking identity, visibility and revision. Without a matching receipt an in-progress check expires after two hours and fails closed. Inspect service logs before retrying on a new revision. Use one poller per repository. A changed model or policy triggers a new evaluation.
 
@@ -81,7 +82,7 @@ Use the [baseline command](../README.md#scan-a-repository) on a trusted checkout
 
 - **What leaves the machine** includes all committed text paths and their contents, including dotfiles, CI definitions and documentation. The normal PR visibility checks do not apply to this explicit local command. Inspect the commit before use. The scanner never checks out or runs submitted code.
 - **Coverage** includes every regular file in the Git tree. Empty files and recognized binary images are inventoried separately. Unsupported binaries, invalid UTF-8, submodules, symlinks and unresolved LFS pointers stop the scan. A directory under the repository root is rejected as a scan target.
-- **Limits** are 500 text files, a 4 MiB Git tree listing and 32 MiB of regular blobs including images. Each whole file, including its path and patch formatting, must fit a 64 KiB batch. Token counting may split a batch at file boundaries. At most 15 batches plus one interaction check can run. Set `PR_JUDGE_BASELINE_MAX_GENERATIONS` to a value from 1 to 16 to cap a single invocation. The cap includes the interaction check. Input token counting is separate. The complete plan must fit before generation begins. An oversized or incomplete input cannot produce a passing report.
+- **Limits** are 500 text files, a 4 MiB Git tree listing and 32 MiB of regular blobs including images. Each whole file, including its path and patch formatting, must fit a 64 KiB batch with at most 40 text files. Token counting may split a batch at file boundaries. At most 15 batches plus one interaction check can run. Set `PR_JUDGE_BASELINE_MAX_GENERATIONS` to a value from 1 to 16 to cap a single invocation. The cap includes the interaction check. Input token counting is separate. The complete plan must fit before generation begins. An oversized or incomplete input cannot produce a passing report.
 - **Validity** requires the same commit, engine, catalogue and policy. A changed HEAD invalidates an in-progress scan. A completed review can contain defects or inconclusive observations. A failed service request or incomplete response cannot replace a complete report. An operating system lock (`scan.lock`) permits one active scanner per output directory. Interrupted attempts may have incurred charges.
 - **PR context** applies to OpenAI polling with the web profile enabled and no hardware budgets. Only findings on the current patch paths or their previous names are included as background. The model must assess the change independently. Existing problems never grant an exemption or an automatic failure. Adding or removing a matching baseline invalidates cached checks. A changed base needs a new explicit scan for that context. Without one, normal diff review continues.
 
@@ -91,7 +92,7 @@ The JSON file contains file hashes, inferred Java and JavaScript dependencies, e
 
 Use a private operator directory (mode 700) for the polling file. Keep this directory
 outside every checkout. Before publishing a complete result the poller atomically
-replaces `review-<repositoryId>-<pr>.json` there. It stores the latest head, patch
+replaces `state-<repositoryId>-<pr>.json` there. It stores the latest head, patch
 hashes and open findings, including paths and model descriptions. Restrict access
 and remove old records when retiring a PR. The first PR review starts the revision history. A different base, engine or policy starts a new history.
 
@@ -190,6 +191,10 @@ export PORT=8080
 java -jar target/pr-judge.jar serve "$HOME/.config/pr-judge/policy.json"
 ```
 
+The policy directory must have mode 700 and allow writes by the service account. A single process holds `webhooks.lock`. Before acknowledging a delivery with HTTP 202 the server atomically replaces `webhooks.json` with the pending job included. It stores delivery and repository identifiers, event type and routing fields. It fetches current PR data when processing the job. Raw webhook bodies, signatures and installation tokens stay out of the queue.
+
+On restart, pending jobs resume and the last 2,048 completed delivery IDs remain deduplicated. Delivery is at least once. A crash after a GitHub update and before a local acknowledgement can repeat a check. Monitor errors and redeliver exhausted jobs from GitHub after fixing the cause.
+
 Forward only HTTPS POST requests to `http://127.0.0.1:8080/github` through a reverse proxy on the same host. Preserve the body and GitHub headers. Set request timeouts, a 2 MiB body limit and rate limits. Run one instance. Restart after changing the policy and re-request checks on all open PRs before relying on the new policy.
 
 ## Review a pull request
@@ -207,12 +212,13 @@ After a live pilot, use [branch rules](https://docs.github.com/en/repositories/c
 ## Operating limits
 
 - This is an AI assessment of the supplied patch and surrounding lines. It cannot verify the whole repository, test runs, deployment or external services. Model suggestions can be wrong. Treat the output as public in public repositories and keep secrets out of commits.
-- The service evaluates one diff at a time per repository. It expects 1–100 files. Ollama accepts up to 48 KiB. OpenAI accepts up to 256 KiB total in at most four batches of 64 KiB each. A single file patch must fit one batch. GitHub reviews count UTF-8 paths and normalized patches. The CLI also caps the raw diff, including headers, at the same limit. Each OpenAI batch is independently token counted. Dense batches split at file boundaries. A single request including its schema over 32,000 input tokens or a plan needing more than four batches stops the review. It reports excluded binary images. Missing text, incomplete inventories and image-only changes cannot pass. Split larger PRs. Local input must be an ordinary unified Git diff.
-- For large changes, related extensions are grouped before packing. Every text patch requires a full primary assessment or matching stored observations. A separate interaction pass checks contracts and data flow using excerpts from all files (up to 48 KiB, or 16 KiB if the token count is too high). Excerpts can miss interactions outside their visible lines. They never count toward file coverage.
+- The service evaluates one diff at a time per repository. It expects 1–100 files. Ollama accepts up to 48 KiB. OpenAI accepts up to 256 KiB total in at most four primary batches of 64 KiB and 40 files each. A single file patch must fit one batch. GitHub reviews count UTF-8 paths and normalized patches. The CLI also caps the raw diff, including headers, at the same limit. Each OpenAI batch is independently token counted. Dense batches split at file boundaries. A single request including its schema over 32,000 input tokens or a plan needing more than four batches stops the review. It reports excluded binary images. Missing text, incomplete inventories and image-only changes cannot pass. Split larger PRs. Local input must be an ordinary unified Git diff.
+- For large changes, related extensions are grouped before packing. When a matching scan exists, the planner can move a changed caller into a batch with more of its changed dependencies. File and byte limits still apply. The inferred graph cannot add an unchanged file or exempt a change from review. Every text patch requires a full primary assessment or matching stored observations. A separate interaction pass checks contracts and data flow using excerpts from all files (up to 48 KiB, or 16 KiB if the token count is too high). Excerpts can miss interactions outside their visible lines. They never count toward file coverage.
 - One scorecard keeps the worst result per category and lists distinct findings with original paths. Related findings are grouped in the report. Missing coverage, a failed call or an interrupted review cannot pass. Once the agent has recorded an external attempt, polling will not retry that revision automatically.
 - The local model has a 24,576-token context. Both clients bound output size and use a four-minute timeout per request. Keep the Mac awake while the check runs. Confirm that the model fits the host before enabling more repositories.
 - The gate targets a PR head and rechecks its base. There is no merge-queue evaluation. GitHub checks are attached to a commit. Keep one open PR per head SHA. Do not rely on this pilot as the sole protection for shared heads or concurrent merges.
-- The queue and the last 2,048 delivery IDs are held in memory. A successful HTTP 202 acknowledges queueing. Monitor logs and retry failed, missed or interrupted deliveries. Deduplication resets on restart. There is no persistent retry worker, reconciliation service or production alert delivery.
+- Up to four repositories can process webhook deliveries concurrently. Jobs for one repository run serially. HTTP 503 indicates the queue is unavailable or has 64 pending jobs. Processing exceptions trigger up to two retries with delays of one and four seconds. Completed review verdicts end the job, including failed checks. There is no distributed queue or automatic reconciliation of missed events.
+- The worker compares the latest GitHub check ID, app, head and review identity before publication. This narrows the race window for superseded attempts. GitHub reads and writes are separate requests. A check can change between them. OpenAI pollers sharing an operator directory use one lock per PR. Use one host and one delivery mode per repository.
 
 ## Evidence store
 
@@ -223,14 +229,14 @@ code review. Remove the records and exports when retiring a PR.
 
 | File prefix | Contents |
 | --- | --- |
-| `review-` | Latest complete text snapshot for reviewing the next revision |
-| `publication-` | Last prepared result bound to one check ID, scope, head and test record |
-| `batches-` | Eligible primary observations keyed by input digest. No raw patches |
-| `evidence-` | Up to 24 recorded attempts within 16 MiB, oldest first. Includes check IDs, versions, patch hashes, observations, finding transitions and usage. Stale reviews are discarded. |
+| `state-` | Atomic snapshot containing the review history, eligible batch evidence, publication receipt and up to 24 archived attempts within a 16 MiB archive. No raw patches. |
+| `poll-` | Per-PR lock held through analysis and publication. Leave the file in place while polling. |
 | `lookups-` | Cumulative counts of matching completed GitHub checks and cache misses for the PR. In-progress matches are excluded. |
 | `scan-` | Optional full repository review bound to a base commit and scan version |
 | `baseline-` | Local Git inventory for the base commit at export time |
 | `report-` | Local HTML and JSON snapshots for the selected PR. Re-export to refresh. |
+
+The first successful state write incorporates compatible data from the old `review-`, `publication-`, `batches-` and `evidence-` files. Once the new state exists, those files are ignored. Keep backups private. Retire the older files after verifying the upgrade. Do not mix worker versions against a shared directory.
 
 ### Create the offline report
 

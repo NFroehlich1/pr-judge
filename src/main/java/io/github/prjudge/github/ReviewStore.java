@@ -1,7 +1,7 @@
 package io.github.prjudge.github;
 
 import io.github.prjudge.ReviewSession;
-import io.github.prjudge.ai.DiffReview;
+import io.github.prjudge.ai.OpenAiReview;
 import io.github.prjudge.ai.DiffReview.Note;
 import io.github.prjudge.ai.DiffReview.Result;
 import io.github.prjudge.ai.ReviewContext;
@@ -27,6 +27,9 @@ import static java.nio.file.StandardCopyOption.*;
 final class ReviewStore {
     private static final int MAX_BYTES = 1024 * 1024;
     private static final int MAX_ARCHIVE_BYTES = 16 * MAX_BYTES;
+    private static final int MAX_STATE_BYTES = MAX_ARCHIVE_BYTES + 3 * MAX_BYTES;
+    private final Path stateFile;
+    private State loaded;
     private final Path cache;
     private final Path receipt;
     private final Path journal;
@@ -38,7 +41,7 @@ final class ReviewStore {
     private final ReviewPlan plan;
     private final String scope;
     private final Tests tests;
-    private final Snapshot baseline;
+    private final BaselineScan.Report baseline;
 
     record History(String scope, Snapshot snapshot) {
         History {
@@ -64,6 +67,7 @@ final class ReviewStore {
         this.plan = plan;
         this.engine = engine;
         String key = plan.repositoryId() + "-" + plan.number();
+        stateFile = directory.resolve("state-" + key + ".json");
         cache = directory.resolve("batches-" + key + ".json");
         receipt = directory.resolve("publication-" + key + ".json");
         journal = directory.resolve("evidence-" + key + ".json");
@@ -83,11 +87,10 @@ final class ReviewStore {
         }
     }
 
-    private Snapshot currentBaseline() throws IOException {
-        if (!DiffReview.EXTERNAL_ENGINE.equals(engine)
+    private BaselineScan.Report currentBaseline() throws IOException {
+        if (!OpenAiReview.PROFILE.engine().equals(engine)
                 || !plan.policy().web() || !plan.policy().budgets().isEmpty()) return null;
-        var report = BaselineScan.load(directory, plan.base());
-        return report == null ? null : report.snapshot();
+        return BaselineScan.load(directory, plan.base());
     }
 
     private Tests currentTests() throws IOException {
@@ -99,7 +102,8 @@ final class ReviewStore {
     String evidenceKey() {
         if (baseline == null && tests == null) return "";
         if (baseline == null) return "/" + ReviewSession.digest(tests);
-        return "/" + ReviewSession.digest(List.of(baseline.head(), baseline.open(), tests == null ? "" : tests));
+        return "/" + ReviewSession.digest(List.of(baseline.index().dependencyHash(), baseline.snapshot().head(),
+                baseline.snapshot().open(), tests == null ? "" : tests));
     }
 
     boolean unchanged() throws IOException {
@@ -129,16 +133,18 @@ final class ReviewStore {
         var prior = previous();
         Map<String, Map<String, Note>> batches = Map.of();
         if (prior != null && tests == null) {
-            var saved = read(cache, Batches.class);
+            var saved = state().batches();
             if (saved != null && batchScope().equals(saved.scope()) && prior.head().equals(saved.head())) {
                 batches = saved.rows();
             }
         }
-        return new ReviewContext(prior, tests == null ? "" : tests.summary(), batches, baseline);
+        String totals = tests == null ? "" : tests.summary();
+        if (baseline == null) return new ReviewContext(prior, totals, batches);
+        return new ReviewContext(prior, totals, batches, baseline.snapshot(), baseline.index().dependencies());
     }
 
     Snapshot previous() throws IOException {
-        var last = read(history, History.class);
+        var last = state().history();
         return last != null && scope.equals(last.scope()) ? last.snapshot() : null;
     }
 
@@ -172,9 +178,26 @@ final class ReviewStore {
         write(counters, MAPPER.writeValueAsBytes(next));
     }
 
+    private record State(EvidenceLog archive, History history, Batches batches, Receipt receipt) {
+        State {
+            Objects.requireNonNull(archive);
+        }
+    }
+
+    private State state() throws IOException {
+        if (loaded != null) return loaded;
+        loaded = read(stateFile, State.class, MAX_STATE_BYTES);
+        if (loaded == null) {
+            // Previous releases wrote separate files. Read them until the first atomic commit.
+            var log = read(journal, EvidenceLog.class, MAX_ARCHIVE_BYTES);
+            loaded = new State(log == null ? new EvidenceLog(List.of()) : log,
+                    read(history, History.class), read(cache, Batches.class), read(receipt, Receipt.class));
+        }
+        return loaded;
+    }
+
     EvidenceLog archive() throws IOException {
-        var value = read(journal, EvidenceLog.class, MAX_ARCHIVE_BYTES);
-        return value == null ? new EvidenceLog(List.of()) : value;
+        return state().archive();
     }
 
     boolean matches(EvidenceLog.Run run) {
@@ -202,7 +225,7 @@ final class ReviewStore {
                 context.usage(), hashes, context.observations(), findings, snapshot != null);
     }
 
-    void publish(EvidenceLog.Run run) throws IOException {
+    private EvidenceLog append(EvidenceLog.Run run) throws IOException {
         var retained = archive().append(run).runs();
         var data = MAPPER.writeValueAsBytes(new EvidenceLog(retained));
         while (data.length > MAX_ARCHIVE_BYTES && retained.size() > 1) {
@@ -210,14 +233,14 @@ final class ReviewStore {
             data = MAPPER.writeValueAsBytes(new EvidenceLog(retained));
         }
         if (data.length > MAX_ARCHIVE_BYTES) throw new IOException("Evidence archive too large");
-        write(journal, data);
+        return new EvidenceLog(retained);
     }
 
     // A receipt is only for replaying the same GitHub write after a transport failure.
     private record Receipt(long checkId, String scope, String head, String testKey, Result result) {}
 
     Result pending(long checkId) throws IOException {
-        var saved = read(receipt, Receipt.class);
+        var saved = state().receipt();
         if (saved == null || saved.checkId() != checkId || !scope.equals(saved.scope())
                 || !plan.head().equals(saved.head()) || !evidenceKey().equals(saved.testKey())) return null;
         return saved.result();
@@ -226,10 +249,23 @@ final class ReviewStore {
     Result record(long checkId, ReviewContext context, Result result, long durationMillis) throws IOException {
         var run = run(checkId, context, result.status(), durationMillis);
         var output = new Result(result.status(), run.summary() + "\n\n" + result.summary());
-        publish(run);
-        if (result.status() != ReviewStatus.ERROR) save(context);
+        var history = state().history();
+        var batches = state().batches();
+        var snapshot = context.snapshot(plan.head());
+        if (result.status() != ReviewStatus.ERROR && snapshot != null) {
+            history = new History(scope, snapshot);
+            batches = new Batches(batchScope(), plan.head(), context.reusableBatches());
+            if (MAPPER.writeValueAsBytes(history).length > MAX_BYTES || MAPPER.writeValueAsBytes(batches).length > MAX_BYTES) {
+                throw new IOException("Review state too large");
+            }
+        }
         var saved = new Receipt(checkId, scope, plan.head(), evidenceKey(), output);
-        write(receipt, MAPPER.writeValueAsBytes(saved));
+        if (MAPPER.writeValueAsBytes(saved).length > MAX_BYTES) throw new IOException("Receipt too large");
+        var next = new State(append(run), history, batches, saved);
+        byte[] bytes = MAPPER.writeValueAsBytes(next);
+        if (bytes.length > MAX_STATE_BYTES) throw new IOException("Review state too large");
+        write(stateFile, bytes);
+        loaded = next;
         return output;
     }
 
@@ -245,17 +281,6 @@ final class ReviewStore {
         var data = MAPPER.readValue(Files.readAllBytes(file), type);
         if (data == null) throw new IOException("Missing operator state");
         return data;
-    }
-
-    void save(ReviewContext context) throws IOException {
-        var snapshot = context.snapshot(plan.head());
-        if (snapshot == null) return;
-        byte[] data = MAPPER.writeValueAsBytes(new History(scope, snapshot));
-        if (data.length > MAX_BYTES) throw new IOException("Review state too large");
-        var cached = MAPPER.writeValueAsBytes(new Batches(batchScope(), plan.head(), context.reusableBatches()));
-        if (cached.length > MAX_BYTES) throw new IOException("Batch evidence too large");
-        write(cache, cached);
-        write(history, data);
     }
 
     static void write(Path file, byte[] data) throws IOException {

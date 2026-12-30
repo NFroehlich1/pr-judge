@@ -26,14 +26,14 @@ public final class BaselineScan {
     public static final int MAX_GENERATIONS = 16;
     private static final int MAX_REPORT_BYTES = 16 * 1024 * 1024;
     private static final ReviewPolicy POLICY = new ReviewPolicy(true, Map.of());
-    private static final String VERSION = ReviewSession.digest(List.of("baseline-v1", DiffReview.EXTERNAL_ENGINE,
+    private static final String VERSION = ReviewSession.digest(List.of("baseline-v1", OpenAiReview.PROFILE.engine(),
             POLICY.requiredRows(), new TreeMap<>(ReviewContext.categoryNames())));
 
     private BaselineScan() {}
 
     record Report(RepositoryIndex index, String engine, Map<String, String> exclusions,
                   ReviewContext.Snapshot snapshot, List<ReviewContext.Evidence> observations,
-                  List<OpenAiReview.Usage> usage, DiffReview.Result result) {
+                  List<ReviewContext.Usage> usage, DiffReview.Result result) {
         Report {
             verifyInventory(index, snapshot, exclusions);
             verifyCriteria(observations);
@@ -52,7 +52,10 @@ public final class BaselineScan {
 
         private static void verifyCriteria(List<ReviewContext.Evidence> observations) {
             var counts = new TreeMap<String, Integer>();
-            for (var row : observations) counts.merge(row.criterion(), 1, Integer::sum);
+            for (var row : observations) {
+                if (row.method().equals(ReviewContext.FILE_CHECK) || row.method().equals(ReviewContext.REUSED_FILE_CHECK)) continue;
+                counts.merge(row.criterion(), 1, Integer::sum);
+            }
             // Each primary batch must answer Q01.01. An interaction pass uses parent IDs instead.
             int batches = counts.getOrDefault("Q01.01", 0);
             int interactions = batches > 1 ? 1 : 0;
@@ -74,7 +77,7 @@ public final class BaselineScan {
         var saved = ReviewStore.read(reportFile(directory, commit), Report.class, MAX_REPORT_BYTES);
         if (saved == null) return null;
         if (!commit.equals(saved.index().commit()) || !VERSION.equals(saved.index().policyVersion())
-                || !DiffReview.EXTERNAL_ENGINE.equals(saved.engine())) {
+                || !OpenAiReview.PROFILE.engine().equals(saved.engine())) {
             throw new IOException("Baseline does not match the requested revision and policy");
         }
         return saved;
@@ -126,7 +129,7 @@ public final class BaselineScan {
         System.out.printf("Baseline %s · %d text files · %d excluded%n",
                 commit, files.patches().size(), files.exclusions().size());
 
-        var context = new ReviewContext();
+        var context = new ReviewContext(null, "", Map.of(), null, index.dependencies());
         var result = reviewer.review(POLICY, files.patches(), () -> {
             if (!current(checkout, commit)) throw new IOException("HEAD changed during scan");
         }, context);

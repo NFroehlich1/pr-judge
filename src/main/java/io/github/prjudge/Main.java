@@ -129,7 +129,9 @@ public final class Main {
         var rules = MAPPER.readValue(read(policy), new TypeReference<Map<String, ReviewPolicy>>() {});
         byte[] secret = read(Path.of(required("GITHUB_WEBHOOK_SECRET_FILE"))).strip().getBytes(StandardCharsets.UTF_8);
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
-        var server = new WebhookServer(new InetSocketAddress("127.0.0.1", port), secret, new GitHubEvents(api, rules, new DiffReview(new Ollama())));
+        var events = new GitHubEvents(api, rules, new DiffReview(new Ollama()));
+        var server = new WebhookServer(new InetSocketAddress("127.0.0.1", port), secret, events,
+                policy.toAbsolutePath().getParent());
         Runtime.getRuntime().addShutdownHook(new Thread(server::close));
         server.start();
         System.out.println("PR Judge listening on 127.0.0.1:" + server.port() + "/github");
