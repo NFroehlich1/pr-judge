@@ -10,22 +10,19 @@ import io.github.prjudge.domain.ReviewPlan;
 import io.github.prjudge.domain.ReviewStatus;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
 
 import static io.github.prjudge.Json.MAPPER;
-import static java.nio.file.StandardCopyOption.*;
+import static io.github.prjudge.github.OperatorFiles.*;
 
 /** Operator-owned state only. No checkout paths or model-controlled file names. */
 final class ReviewStore {
-    private static final int MAX_BYTES = 1024 * 1024;
     private static final int MAX_ARCHIVE_BYTES = 16 * MAX_BYTES;
     private final Path cache;
     private final Path receipt;
@@ -76,18 +73,34 @@ final class ReviewStore {
         tests = currentTests();
     }
 
-    static void requirePrivateDirectory(Path directory) throws IOException {
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS) ||
-                !Files.getPosixFilePermissions(directory).equals(PosixFilePermissions.fromString("rwx------"))) {
-            throw new IOException("Use a private operator directory");
-        }
-    }
-
     private Snapshot currentBaseline() throws IOException {
         if (!DiffReview.EXTERNAL_ENGINE.equals(engine)
                 || !plan.policy().web() || !plan.policy().budgets().isEmpty()) return null;
         var report = BaselineScan.load(directory, plan.base());
-        return report == null ? null : report.snapshot();
+        if (report != null) return report.snapshot();
+        return MergeBaseline.load(directory, plan.repositoryId(), plan.base());
+    }
+
+    Snapshot mergedContext(String mergeCommit) throws IOException {
+        var reviewed = previous();
+        if (reviewed == null || !reviewed.head().equals(plan.head())) return null;
+        var runs = archive().runs();
+        if (runs.isEmpty()) return null;
+        var last = runs.getLast();
+        if (!last.complete() || !matches(last) || !reviewed.hashes().equals(last.patchHashes())) return null;
+
+        // Only carry advisory findings. Invalidating touched files prevents old findings
+        // from being presented as observations on the new implementation.
+        var open = new ArrayList<>(reviewed.open());
+        var hashes = new TreeMap<>(reviewed.hashes());
+        if (baseline != null) {
+            for (var issue : baseline.open()) {
+                if (reviewed.hashes().containsKey(issue.path())) continue;
+                hashes.put(issue.path(), baseline.hashes().get(issue.path()));
+                open.add(issue);
+            }
+        }
+        return new Snapshot(mergeCommit, hashes, open);
     }
 
     private Tests currentTests() throws IOException {
@@ -233,20 +246,6 @@ final class ReviewStore {
         return output;
     }
 
-    static <T> T read(Path file, Class<T> type) throws IOException {
-        return read(file, type, MAX_BYTES);
-    }
-
-    static <T> T read(Path file, Class<T> type, int limit) throws IOException {
-        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return null;
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > limit) {
-            throw new IOException("Invalid operator state");
-        }
-        var data = MAPPER.readValue(Files.readAllBytes(file), type);
-        if (data == null) throw new IOException("Missing operator state");
-        return data;
-    }
-
     void save(ReviewContext context) throws IOException {
         var snapshot = context.snapshot(plan.head());
         if (snapshot == null) return;
@@ -256,16 +255,5 @@ final class ReviewStore {
         if (cached.length > MAX_BYTES) throw new IOException("Batch evidence too large");
         write(cache, cached);
         write(history, data);
-    }
-
-    static void write(Path file, byte[] data) throws IOException {
-        var temp = Files.createTempFile(file.getParent(), "review-", ".tmp",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-        try {
-            Files.write(temp, data);
-            Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
     }
 }

@@ -100,6 +100,43 @@ class DiffReviewTest {
     }
 
     @Test
+    void onlyConfirmedBinaryImagesCanBeExcluded() throws Exception {
+        for (var missing : List.of(Patch.fromGitHub("chart.png", "+one", 2, 0),
+                Patch.fromGitHub("chart.png", null, 1, 0), Patch.fromGitHub("chart.png", null, -1, -1),
+                new Patch("chart.png", ""))) {
+            assertEquals(UNVERIFIED, review.review(POLICY, List.of(CODE, missing)).status());
+        }
+        var image = Patch.fromGitHub("chart.png", null, 0, 0);
+        assertEquals(APPROVED, review.review(POLICY, List.of(CODE, image)).status());
+        assertEquals(UNVERIFIED, review.review(POLICY, List.of(image)).status());
+        assertNotEquals(new Patch("doc.md", "+line  \n"), new Patch("doc.md", "+line\n"));
+    }
+
+    @Test
+    void scorecardReflectsRequiredEvidenceEvenWhenOtherRowsPass() throws Exception {
+        var excluded = new Note("N/A", 0, "Outside scope.", "");
+        notes.put("Q09", excluded);
+        notes.put("Q15", excluded);
+        var files = List.of(new Patch("pom.xml", "+<dependency/>"));
+        var result = review.review(POLICY, files);
+        assertEquals(UNVERIFIED, result.status());
+        assertTrue(result.summary().contains("| Q09 | Security & Privacy | 🔵 ? |"));
+        assertTrue(result.summary().contains("| Q15 | Dependency Management | 🔵 ? |"));
+        notes.put("A01", new Note("0", 1, "Missing owner.", "Check owner."));
+        var failed = review.review(POLICY, files);
+        assertEquals(FAILED, failed.status());
+        assertTrue(failed.summary().contains("| Q09 | Security & Privacy | 🔴 0 |"));
+        assertTrue(failed.summary().contains("dependency comparison"));
+    }
+
+    @Test
+    void truncatedLocalHunkStopsBeforeReview() throws Exception {
+        String diff = "diff --git a/file.md b/file.md\n@@ -0,0 +1,2 @@\n+only one line\n";
+        var result = review.reviewGitDiff(POLICY, new ByteArrayInputStream(diff.getBytes(UTF_8)));
+        assertEquals(UNVERIFIED, result.status());
+    }
+
+    @Test
     void localDiffAndGitHubPatchHaveTheSameMeaning() throws Exception {
         String diff = "diff --git a/src/App.java b/src/App.java\n--- a/src/App.java\n+++ b/src/App.java\n"
                 + CODE.text() + "\ndiff --git a/pic.png b/pic.png\nBinary files differ\n";

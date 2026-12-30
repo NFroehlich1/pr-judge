@@ -65,15 +65,8 @@ public final class ReviewJudge {
                 case IMPROVEMENT -> assessment.improve(location + " needs correction.");
                 case PASS, EXCELLENT -> { /* Both require baseline evidence below. */ }
                 case NOT_APPLICABLE -> {
-                    if (id.equals("Q15") && dependenciesChanged) {
-                        assessment.missing(location + " requires a dependency comparison.");
-                    }
-                    if (id.equals("Q09") && policy.web()) {
-                        assessment.missing(location + " must include web security.");
-                    }
-                    if (id.equals("Q11") && !policy.budgets().isEmpty()) {
-                        assessment.missing(location + " must cover configured resource budgets.");
-                    }
+                    String reason = requiredEvidence(policy, id, dependenciesChanged);
+                    if (!reason.isEmpty()) assessment.missing(location + " " + reason);
                 }
                 case UNVERIFIED -> assessment.missing(location + " needs evidence.");
             }
@@ -82,6 +75,17 @@ public final class ReviewJudge {
             }
         }
         if (!applicable) assessment.missing(label + "has no verified baseline.");
+    }
+
+    public static String requiredEvidence(ReviewPolicy policy, String id, List<String> files) {
+        return requiredEvidence(policy, id, files.stream().anyMatch(ReviewJudge::isDependencyFile));
+    }
+
+    private static String requiredEvidence(ReviewPolicy policy, String id, boolean dependenciesChanged) {
+        if (id.equals("Q15") && dependenciesChanged) return "requires a dependency comparison.";
+        if (id.equals("Q09") && policy.web()) return "must include web security.";
+        if (id.equals("Q11") && !policy.budgets().isEmpty()) return "must cover configured resource budgets.";
+        return "";
     }
 
     private static boolean isDependencyFile(String path) {

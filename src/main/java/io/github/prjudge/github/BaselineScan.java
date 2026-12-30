@@ -71,7 +71,7 @@ public final class BaselineScan {
     }
 
     static Report load(Path directory, String commit) throws IOException {
-        var saved = ReviewStore.read(reportFile(directory, commit), Report.class, MAX_REPORT_BYTES);
+        var saved = OperatorFiles.read(reportFile(directory, commit), Report.class, MAX_REPORT_BYTES);
         if (saved == null) return null;
         if (!commit.equals(saved.index().commit()) || !VERSION.equals(saved.index().policyVersion())
                 || !DiffReview.EXTERNAL_ENGINE.equals(saved.engine())) {
@@ -93,7 +93,7 @@ public final class BaselineScan {
 
     static DiffReview.Result scan(Path checkout, Path directory, DiffReview reviewer)
             throws IOException, InterruptedException {
-        ReviewStore.requirePrivateDirectory(directory);
+        OperatorFiles.requirePrivateDirectory(directory);
         // Git would otherwise discover a parent repository and send a larger tree than requested.
         if (!Files.exists(checkout.resolve(".git"))) throw new IOException("Expected the checkout root");
         if (directory.toRealPath().startsWith(checkout.toRealPath())) {
@@ -138,7 +138,7 @@ public final class BaselineScan {
         byte[] encoded = MAPPER.writeValueAsBytes(report);
         if (encoded.length > MAX_REPORT_BYTES) throw new IOException("Baseline report too large");
         if (!current(checkout, commit)) return stale();
-        ReviewStore.write(output, encoded);
+        OperatorFiles.write(output, encoded);
         System.out.println("Stored " + output.getFileName());
         return result;
     }

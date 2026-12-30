@@ -491,6 +491,48 @@ class OpenAiReviewTest {
     }
 
     @Test
+    void commentOnlyEditCannotResolveAnExecutionDefect() throws Exception {
+        var code = new Patch("App.java", "+waitForTimer();");
+        var prior = reportedDelay(code);
+        var comment = new Patch(code.file(), code.text() + "\n+// Fixed delay");
+        var inline = new Patch(code.file(), code.text() + " // no actual change");
+        notes.put("R1", observation("PASS", 1, ""));
+        var context = new ReviewContext(prior, "");
+        assertEquals(FAILED, review.review(POLICY, List.of(comment), () -> {}, context).status());
+        assertEquals(FAILED, review.review(POLICY, List.of(inline), () -> {}, new ReviewContext(prior, "")).status());
+        assertTrue(context.resolutions().isEmpty());
+    }
+
+    private ReviewContext.Snapshot reportedDelay(Patch caller) throws Exception {
+        var first = new ReviewContext();
+        notes.put("Q10.04", Map.of("verdict", "DEFECT", "file", 1, "cause", "delay-cap",
+                "fix", "Remove the cap.", "evidence", "Retry.limit caps the server delay."));
+        assertEquals(FAILED, review.review(POLICY, List.of(caller), () -> {}, first).status());
+        notes.put("Q10.04", observation("PASS", 1, ""));
+        return first.snapshot(io.github.prjudge.Samples.HEAD);
+    }
+
+    @Test
+    void recheckRequiresEvidenceForTheChangedDependency() throws Exception {
+        var caller = new Patch("App.java", "+int delay = Retry.limit(600);");
+        var prior = reportedDelay(caller);
+        var fix = new Patch("Retry.java", " static int limit(int requested) {\n-return Math.min(300, requested);\n+return requested;\n }");
+        notes.put("R1", Map.of("file", 2, "verdict", "PASS", "cause", "delay-cap",
+                "evidence", "Retry.limit now returns the full requested delay.", "fix", ""));
+        var unrelated = new Patch("Other.java", fix.text());
+        var otherMethod = new Patch("Retry.java", fix.text().replace("limit(", "reset("));
+        assertEquals(FAILED, review.review(POLICY, List.of(caller, otherMethod), () -> {},
+                new ReviewContext(prior, "")).status());
+        var rejected = new ReviewContext(prior, "");
+        assertEquals(FAILED, review.review(POLICY, List.of(caller, unrelated), () -> {}, rejected).status());
+        var context = new ReviewContext(prior, "");
+        var fixed = review.review(POLICY, List.of(caller, fix), () -> {}, context);
+        assertEquals(APPROVED, fixed.status());
+        assertTrue(fixed.summary().contains("Retry.java"));
+        assertEquals(1, context.resolutions().size());
+    }
+
+    @Test
     void earlierDefectNeedsExplicitEvidenceInAChangedPatch() throws Exception {
         var first = new ReviewContext();
         notes.put("Q10.01", wakeDefect("Clock retry stalls."));
@@ -622,6 +664,28 @@ class OpenAiReviewTest {
         assertTrue(result.summary().contains("| Q03 | Human Readability | 🔴 0 |"));
         assertTrue(result.summary().contains("Q03.15 · Predictability"));
         assertEquals(147, context.observations().size());
+    }
+
+    @Test
+    void onlyPlainDocumentationFollowUpsUseLocalScopeChecks() throws Exception {
+        var initial = new ReviewContext();
+        var guide = new Patch("docs/guide.md", "@@ -1 +1 @@\n-Old guide\n+New guide");
+        assertEquals(APPROVED, review.review(POLICY, List.of(guide), () -> {}, initial).status());
+        assertEquals(147, generated.at("/text/format/schema/required").size());
+        var prior = initial.snapshot(io.github.prjudge.Samples.HEAD);
+        var next = new ReviewContext(prior, "");
+        var updated = new Patch(guide.file(), "@@ -1 +1 @@\n-Old guide\n+Updated guide");
+        var full = new LinkedHashMap<>(notes);
+        notes.keySet().removeIf(id -> id.startsWith("Q02.") || id.startsWith("Q11."));
+        assertEquals(APPROVED, review.review(POLICY, List.of(updated), () -> {}, next).status());
+        assertEquals(130, generated.at("/text/format/schema/required").size());
+        assertEquals(147, next.observations().size());
+        assertEquals(17, next.observations().stream().filter(row -> row.method().equals("Local scope check")).count());
+        notes.putAll(full);
+        for (var patch : List.of(new Patch(guide.file(), "+code: <script>"), new Patch("App.java", "+run();"))) {
+            assertEquals(APPROVED, review.review(POLICY, List.of(patch), () -> {}, new ReviewContext(prior, "")).status());
+            assertEquals(147, generated.at("/text/format/schema/required").size());
+        }
     }
 
     @Test

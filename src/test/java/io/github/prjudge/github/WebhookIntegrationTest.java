@@ -65,6 +65,9 @@ class WebhookIntegrationTest {
     private String baseCommit = BASE;
     private volatile String baseVisibility = "public";
     private volatile String headVisibility = "public";
+    private static final String MERGE = "de".repeat(20);
+    private volatile boolean closed;
+    private volatile boolean merged;
     private volatile boolean draft;
     private volatile boolean moveHead;
     private volatile boolean incomplete;
@@ -117,6 +120,47 @@ class WebhookIntegrationTest {
         poller.poll(apiClient, review);
         assertEquals(1, analyses);
         assertTrue(checks.isEmpty());
+    }
+
+    @Test
+    void overlappingPollDoesNotStartAnotherReview(@TempDir Path folder) throws Exception {
+        var poller = new PullRequestPoller(51, List.of(new PullRequestPoller.Target(19, 41, "team/device", POLICY)));
+        try (var channel = java.nio.channels.FileChannel.open(folder.resolve("poll.lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+             var held = channel.lock()) {
+            assertTrue(held.isValid());
+            poller.poll(apiClient, externalReview, folder);
+            assertEquals(0, analyses);
+            assertTrue(checks.isEmpty());
+        }
+        poller.poll(apiClient, externalReview, folder);
+        nextResult("failure", "🟡 Improvements suggested");
+        assertEquals(1, analyses);
+    }
+
+    @Test
+    void onlyConfirmedMergesAdvanceAdvisoryContext(@TempDir Path folder) throws Exception {
+        var poller = new PullRequestPoller(51, List.of(new PullRequestPoller.Target(19, 41, "team/device", POLICY)));
+        poller.poll(apiClient, externalReview, folder);
+        nextResult("failure", "🟡 Improvements suggested");
+        var next = new ReviewPlan(41, 8, MERGE, HEAD, List.of(), POLICY);
+        closed = true;
+        poller.poll(apiClient, externalReview, folder);
+        assertEquals("", new ReviewStore(folder, next, externalReview.engine()).evidenceKey());
+
+        closed = false;
+        poller.poll(apiClient, externalReview, folder);
+        closed = true;
+        merged = true;
+        poller.poll(apiClient, externalReview, folder);
+        poller.poll(apiClient, externalReview, folder);
+        assertEquals(1, analyses);
+        var store = new ReviewStore(folder, next, externalReview.engine());
+        assertFalse(store.evidenceKey().isEmpty());
+        assertNull(store.previous());
+        assertTrue(checks.isEmpty());
+        var otherRepo = new ReviewPlan(42, 8, MERGE, HEAD, List.of(), POLICY);
+        assertEquals("", new ReviewStore(folder, otherRepo, externalReview.engine()).evidenceKey());
     }
 
     @Test
@@ -311,7 +355,7 @@ class WebhookIntegrationTest {
         poller.poll(apiClient, externalReview);
         var error = nextResult("failure", "🔵 Analysis unavailable");
         assertTrue(error.at("/output/summary").asString().contains("gpt-6.3-astra"));
-        assertTrue(checkIdentity.startsWith("diff-v10/gpt-6.3-astra/"));
+        assertTrue(checkIdentity.startsWith("diff-v11/gpt-6.3-astra/"));
         poller.poll(apiClient, externalReview);
         assertEquals(2, analyses);
         assertTrue(checks.isEmpty());
@@ -485,8 +529,8 @@ class WebhookIntegrationTest {
             return Map.of("check_runs", lastPublished == null ? List.of() : List.of(lastPublished));
         }
         return switch (path) {
-            case "/repos/team/device/pulls" -> List.of(Map.of("number", 7, "head", Map.of("sha", HEAD)));
-            case PR -> Map.of("state", "open", "user", Map.of("id", 9), "changed_files", incomplete ? 2 : 1,
+            case "/repos/team/device/pulls" -> closed ? List.of() : List.of(Map.of("number", 7, "head", Map.of("sha", HEAD)));
+            case PR -> Map.of("state", closed ? "closed" : "open", "merged", merged, "merge_commit_sha", MERGE, "user", Map.of("id", 9), "changed_files", incomplete ? 2 : 1,
                     "draft", draft, "head", Map.of("sha", moveHead && ++reads > 1 ? BASE : HEAD,
                             "repo", visibility(headVisibility)),
                     "base", Map.of("sha", baseCommit, "ref", "main", "repo", visibility(baseVisibility)));

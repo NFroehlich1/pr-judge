@@ -57,7 +57,7 @@ public final class EvidenceReport {
         var run = current.isPresent() ? current.get() : store.importSnapshot();
         var base = RepositoryIndex.inspect(checkout, plan.base(), store.policyVersion());
         var head = RepositoryIndex.inspect(checkout, plan.head(), store.policyVersion());
-        var benchmark = ReviewStore.read(directory.resolve("benchmark-" + id + ".json"), Benchmark.class);
+        var benchmark = OperatorFiles.read(directory.resolve("benchmark-" + id + ".json"), Benchmark.class);
         var view = new LinkedHashMap<String, Object>();
         view.put("repository", plan.repositoryId());
         view.put("pr", plan.number());
@@ -75,10 +75,10 @@ public final class EvidenceReport {
         if (!store.unchanged()) throw new IOException("Test evidence changed during export");
         String name = "report-" + id;
         var report = directory.resolve(name + ".html");
-        ReviewStore.write(directory.resolve("baseline-" + plan.repositoryId() + "-" + plan.base() + ".json"),
+        OperatorFiles.write(directory.resolve("baseline-" + plan.repositoryId() + "-" + plan.base() + ".json"),
                 MAPPER.writeValueAsBytes(base));
-        ReviewStore.write(directory.resolve(name + ".json"), MAPPER.writeValueAsBytes(view));
-        ReviewStore.write(report, html(view).getBytes(UTF_8));
+        OperatorFiles.write(directory.resolve(name + ".json"), MAPPER.writeValueAsBytes(view));
+        OperatorFiles.write(report, html(view).getBytes(UTF_8));
         return report;
     }
 

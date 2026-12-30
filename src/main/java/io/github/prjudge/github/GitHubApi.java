@@ -49,16 +49,13 @@ public final class GitHubApi {
                 .header("Content-Type", "application/json")
                 .header("X-GitHub-Api-Version", "2026-03-10")
                 .method(method, body).build();
-        var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        try (var stream = response.body()) {
-            if (response.statusCode() / 100 != 2) {
-                System.err.println("GitHub returned HTTP " + response.statusCode() + " for " + method);
-                throw new IOException("GitHub request failed");
-            }
-            byte[] bytes = stream.readNBytes(MAX_BYTES + 1);
-            if (bytes.length > MAX_BYTES) throw new IOException("GitHub response too large");
-            return MAPPER.readTree(bytes);
+        var bounded = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_BYTES);
+        var response = http.send(request, bounded);
+        if (response.statusCode() / 100 != 2) {
+            System.err.println("GitHub returned HTTP " + response.statusCode() + " for " + method);
+            throw new IOException("GitHub request failed");
         }
+        return MAPPER.readTree(response.body());
     }
 
     final class Repository {

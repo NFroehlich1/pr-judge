@@ -1,5 +1,7 @@
 package io.github.prjudge.ai;
 
+import io.github.prjudge.domain.ReviewJudge;
+import io.github.prjudge.domain.ReviewPolicy;
 import io.github.prjudge.domain.ReviewScore;
 import io.github.prjudge.domain.Decision;
 import io.github.prjudge.domain.ReviewStatus;
@@ -30,19 +32,19 @@ final class Feedback {
         return paths;
     }
 
-    Change addBatch(ReviewBatch batch, Map<String, Note> notes, ReviewContext context) {
+    Change addBatch(ReviewBatch batch, Map<String, Note> notes, ReviewContext context, ReviewPolicy policy) {
         if (batch.crossCheck()) checkedInteractions = true;
         else fileBatches++;
         var files = batch.patches().stream().map(Patch::file).toList();
         var observations = new LinkedHashMap<String, Observation>();
-        String method = context.method(batch);
+        String method = context.cache.method(batch);
         notes.forEach((id, note) -> {
             String component = note.file() == 0 ? "" : paths.get(note.file() - 1);
             context.observe(id, component, method, note);
             record(id, note, observations, context);
         });
         if (!batch.crossCheck()) {
-            for (var issue : context.outstanding()) {
+            for (var issue : context.findings.outstanding()) {
                 if (files.contains(issue.path())) {
                     var prior = issue.note().atFile(paths.indexOf(issue.path()) + 1);
                     context.observe(issue.category(), issue.path(), "Unresolved finding", prior);
@@ -50,6 +52,15 @@ final class Feedback {
                 }
             }
         }
+        // A required exclusion in any batch remains a gap even if another batch passed.
+        observations.forEach((id, row) -> {
+            if (ReviewScore.fromCode(row.score()) != ReviewScore.NOT_APPLICABLE) return;
+            String reason = ReviewJudge.requiredEvidence(policy, id, files);
+            if (reason.isEmpty()) return;
+            var gap = new Note("?", 0, id + " " + reason, "");
+            worst.merge(id, gap, Feedback::moreSevere);
+            findings.computeIfAbsent(id, key -> new LinkedHashSet<>()).add(gap);
+        });
         return new Change(files, observations);
     }
 
@@ -59,7 +70,7 @@ final class Feedback {
         if (note.needsVerification()) {
             findings.computeIfAbsent(id, key -> new LinkedHashSet<>()).add(note);
         }
-        if (note.finding()) context.record(issue(id, note));
+        if (note.finding()) context.findings.record(issue(id, note));
         var prior = observations.get(category);
         if (prior == null || note.rating().moreSevereThan(ReviewScore.fromCode(prior.score()))) {
             observations.put(category, new Observation(note.score(), note.evidence(), ""));
@@ -103,7 +114,7 @@ final class Feedback {
             }
         }
         for (var group : groups.values()) appendFinding(text, group, context);
-        if (decision.status() == ReviewStatus.UNVERIFIED) {
+        if (decision.status() == ReviewStatus.UNVERIFIED && groups.isEmpty()) {
             for (String reason : decision.reasons()) text.append("🔵 ").append(plain(reason)).append("\n\n");
         }
         return appendScorecard(text, ids);
@@ -133,8 +144,8 @@ final class Feedback {
         var note = first.note();
         text.append("### ").append(light(note.rating())).append(" ").append(id).append(" · ").append(ReviewContext.categoryNames().get(id));
         if (note.file() > 0) text.append(" · ").append(plain(paths.get(note.file() - 1)));
-        if (context.known(first)) text.append(" · Still open");
-        else if (note.finding() && context.hasBaseline()) text.append(" · Newly reported");
+        if (context.findings.known(first)) text.append(" · Still open");
+        else if (note.finding() && context.findings.hasBaseline()) text.append(" · Newly reported");
         text.append("\n\n");
         var seen = new LinkedHashSet<String>();
         var fixes = new LinkedHashSet<String>();

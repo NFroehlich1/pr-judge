@@ -97,7 +97,7 @@ OPENAI_API_KEY_FILE="$HOME/.config/pr-judge/openai.key" \
 
 Each batch gets 137 quality checks and 10 web security checks. The scanner reads whole files and checks interactions across batches using excerpts. A run uses at most **15 primary generations plus one interaction check**. Set `PR_JUDGE_BASELINE_MAX_GENERATIONS` to a lower limit if needed. The scanner prints a scorecard and saves a private JSON report. Repeating a completed scan of the same commit with the same reviewer and policy reuses that report.
 
-To give the GitHub worker this context, use the [private polling directory](docs/github-app.md#repository-baseline) as the output directory. The worker considers earlier findings on files touched by the PR only when the base commit matches. Every PR still needs its own verdict.
+To give the GitHub worker this context, use the [private polling directory](docs/github-app.md#repository-baseline) as the output directory. The worker considers earlier findings on files touched by the PR only when the base commit matches. Every PR still needs its own verdict. After a confirmed merge, polling can carry forward advisory findings for the exact merge commit. It never transfers approvals or initiates a full scan.
 
 ## Run as a GitHub App
 
@@ -121,13 +121,17 @@ flowchart TD
     Context -.-> Review
     Diff --> Ready{"Complete and within limits?"}
     Ready -->|No| Gap["Report incomplete evidence"]
-    Ready -->|Yes| Review["Review the diff with the selected model"]
+    Ready -->|Yes| Scope["Check scope and eligible cached batches"]
+    Scope --> Review["Review outstanding criteria and interactions"]
     Review --> Evidence["Validate answers and check prior findings where available"]
     Evidence --> Gate["Apply the quality gate"]
     Gate --> Current{"Head and base still current?"}
     Gap --> Current
     Current -->|No| Discard["Discard stale review"]
     Current -->|Yes| Publish["Publish PR Judge / Merge Gate"]
+    Publish --> Confirm{"GitHub confirms a matching merge?"}
+    Confirm -->|Yes| Save["Save advisory context for the merge SHA"]
+    Save -.-> Context
 ```
 
 ### Reading the scorecard
@@ -146,7 +150,7 @@ Red takes precedence over yellow, and yellow over blue. Scores are never average
 
 ## Review criteria
 
-The OpenAI adapter requests **137 individual quality criteria** in each primary batch. The optional web profile adds **10 OWASP Top 10:2025 risks** under Q09.04. Ollama reviews the 16 parent categories and, when enabled, the ten web risks. The questions below explain the [criterion names](src/main/resources/public-criteria.txt) in plain English. The model assesses the diff statically. A claim about runtime behavior still needs a test or measurement.
+The OpenAI adapter accounts for **137 individual quality criteria** in each primary batch. The optional web profile adds **10 OWASP Top 10:2025 risks** under Q09.04. Ollama reviews the 16 parent categories and, when enabled, the ten web risks. The questions below explain the [criterion names](src/main/resources/public-criteria.txt) in plain English. The model assesses the diff statically. A claim about runtime behavior still needs a test or measurement.
 
 | ID | Category | Checks | Main question |
 | --- | --- | ---: | --- |
@@ -493,7 +497,7 @@ flowchart TD
     Poll["Poll an open pull request"] --> Exact{"Matching completed check?"}
     Exact -->|Yes| Skip["No model call"]
     Exact -->|No| Split{"Multiple patch batches?"}
-    Split -->|No| Full["Review the single batch in full"]
+    Split -->|No| Full["Determine local scope and review the remaining questions"]
     Split -->|Yes| Each{"For each batch, is reuse safe?"}
     Each -->|Yes| Reuse["Reuse its observations"]
     Each -->|No| Fresh["Review its full patches"]
@@ -506,11 +510,28 @@ flowchart TD
 1. **Same revision.** A completed check must match the PR, head, base, reviewer and policy. A failed quality check can also match. Repeated polling alone will not turn it green.
 2. **New revision of a multi-batch PR.** The worker checks the previous review, ordered patches, surrounding filenames, requested criteria and review settings. Open findings, unanswered questions and matching operator test totals prevent reuse. A fresh review of excerpts checks interactions between batches.
 
+For a follow-up edit containing only plain prose in the same single Markdown file under `docs/`, Java can mark the 17 algorithm and performance criteria out of scope locally. A web review then requests 130 model answers and records all 147 decisions. New PRs, mixed changes, code examples and open findings keep full review. These counts describe questions, not measured token savings.
+
+When a fix spans files, the reviewer must connect the original cause to a named call and a changed method. The current [recheck rules](docs/github-app.md#comparing-revisions-in-openai-polling) support a narrow Java case. An ambiguous link keeps the finding open.
+
 In the [two-batch integration test](src/test/java/io/github/prjudge/ai/OpenAiReviewTest.java), the first revision takes **three simulated model calls**. The next takes **two** because one batch is unchanged. The fresh interaction check still catches a defect. This measures calls in one fixture. Token use and cost vary with the patches and responses.
 
 ```sh
 ./mvnw -Dtest='OpenAiReviewTest#unchangedBatchCanBeReusedButInteractionsMustBeRechecked' test
 ```
+
+## Measure detection quality
+
+The optional [detection benchmark](src/test/java/io/github/prjudge/DetectionBenchmark.java) pairs three regressions with three equivalent changes in Java, JavaScript and Python. The fixtures test deadline equality, unit conversion and subtraction order. Run it after the build from the project root. Choose one provider.
+
+~~~sh
+java -cp 'target/test-classes:target/classes:target/lib/*' io.github.prjudge.DetectionBenchmark --ollama
+
+# Paid option. Six synthetic single-file reviews plus input token counts.
+java -cp 'target/test-classes:target/classes:target/lib/*' io.github.prjudge.DetectionBenchmark --openai "$HOME/.config/pr-judge/openai.key"
+~~~
+
+The benchmark prints defect explanations for inspection, expected category hits, false approvals, clean approvals and inconclusive results. Check that each reported defect matches the intended cause. Six examples cannot establish production precision or recall. Use [independent reference findings](docs/github-app.md#measure-detection-quality) to evaluate real PRs. The benchmark never runs during polling or CI.
 
 ## Develop and contribute
 

@@ -148,10 +148,10 @@ public final class DiffReview {
         return model.external();
     }
 
-    public static final String EXTERNAL_ENGINE = "diff-v10/" + OpenAiReview.MODEL;
+    public static final String EXTERNAL_ENGINE = "diff-v11/" + OpenAiReview.MODEL;
 
     public String engine() {
-        return external() ? EXTERNAL_ENGINE : "diff-v4/" + Ollama.MODEL;
+        return external() ? EXTERNAL_ENGINE : "diff-v5/" + Ollama.MODEL;
     }
 
     public Result reviewGitDiff(ReviewPolicy policy, InputStream input) throws IOException, InterruptedException {
@@ -181,7 +181,7 @@ public final class DiffReview {
         var source = patches.stream().filter(patch -> !patch.image()).toList();
         if (source.isEmpty()) return new Result(UNVERIFIED, "No reviewable text patch was supplied.");
         for (Patch patch : source) {
-            if (patch.text().isBlank()) {
+            if (patch.kind() != Patch.Kind.TEXT || patch.text().isBlank()) {
                 return new Result(UNVERIFIED, "Missing or incomplete patch · " + Feedback.plain(patch.file()));
             }
         }
@@ -190,7 +190,7 @@ public final class DiffReview {
         }
         try {
             var ids = policy.requiredRows();
-            context.begin(source);
+            context.findings.begin(source);
             var batches = model.prepare(source, ids, revision, context);
             if (!ReviewBatch.covers(source, batches)) return new Result(UNVERIFIED, "Incomplete batch coverage.");
             if (baselineGenerationLimit != null && batches.size() > baselineGenerationLimit) {
@@ -238,7 +238,7 @@ public final class DiffReview {
         var ids = policy.requiredRows();
         var changes = new ArrayList<Change>();
         for (int index = 0; index < batches.size(); index++) {
-            changes.add(feedback.addBatch(batches.get(index), answers.get(index), context));
+            changes.add(feedback.addBatch(batches.get(index), answers.get(index), context, policy));
         }
         Decision decision = new ReviewJudge().assess(policy, feedback.paths(), changes, Map.of());
         String summary = feedback.render(decision, ids, patches, context);

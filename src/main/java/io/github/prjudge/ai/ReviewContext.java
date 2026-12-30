@@ -1,6 +1,5 @@
 package io.github.prjudge.ai;
 
-import io.github.prjudge.domain.ReviewScore;
 import io.github.prjudge.ai.DiffReview.Note;
 
 import java.util.ArrayList;
@@ -8,6 +7,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static io.github.prjudge.Json.MAPPER;
 
@@ -38,7 +38,8 @@ public final class ReviewContext {
     private final List<OpenAiReview.Usage> usage = new ArrayList<>();
 
     void observe(String criterion, String component, String method, Note result) {
-        observations.add(new Evidence(criterion, component, method, result));
+        String verification = localAnswers.containsKey(criterion) ? "Local scope check" : method;
+        observations.add(new Evidence(criterion, component, verification, result));
     }
 
     public List<Evidence> observations() {
@@ -46,7 +47,7 @@ public final class ReviewContext {
     }
 
     public Map<Issue, String> resolutions() {
-        return Map.copyOf(resolved);
+        return findings.resolutions();
     }
 
     void generation(OpenAiReview.Usage counts) {
@@ -69,16 +70,11 @@ public final class ReviewContext {
         return LABELS;
     }
 
-    private Snapshot previous;
+    final FindingTracker findings;
+    final BatchCache cache;
     private final Snapshot repositoryBaseline;
     private final String tests;
-    private final Map<String, Map<String, Note>> priorBatches;
-    private final Map<String, Map<String, Note>> batches = new LinkedHashMap<>();
-    private final List<List<Patch>> reused = new ArrayList<>();
-    private final Map<String, String> hashes = new LinkedHashMap<>();
-    private final Map<String, Issue> current = new LinkedHashMap<>();
-    private final Map<Issue, String> resolved = new LinkedHashMap<>();
-    private final List<Issue> outstanding = new ArrayList<>();
+    private final Map<String, Note> localAnswers = new LinkedHashMap<>();
     private boolean complete;
     private int gapsResolved;
 
@@ -101,61 +97,31 @@ public final class ReviewContext {
     public ReviewContext(Snapshot previous, String tests, Map<String, Map<String, Note>> priorBatches,
                          Snapshot repositoryBaseline) {
         this.repositoryBaseline = repositoryBaseline;
-        this.previous = previous;
+        this.findings = new FindingTracker(previous);
         this.tests = tests;
-        this.priorBatches = previous == null || !tests.isEmpty() ? Map.of() : Map.copyOf(priorBatches);
+        this.cache = new BatchCache(previous == null || !tests.isEmpty() ? Map.of() : priorBatches);
     }
 
     public Map<String, Map<String, Note>> reusableBatches() {
-        return complete && tests.isEmpty() ? Map.copyOf(batches) : Map.of();
+        return complete && tests.isEmpty() ? cache.saved() : Map.of();
     }
 
-    void remember(String key, Map<String, Note> notes) {
-        if (notes.values().stream().noneMatch(Note::needsVerification)) batches.put(key, Map.copyOf(notes));
-    }
-
-    ReviewBatch reuse(String key, List<Patch> files) {
-        var notes = priorBatches.get(key);
-        if (notes == null) return null;
-        for (Note note : notes.values()) {
-            if (note.needsVerification() || note.file() > files.size()) return null;
-            if (note.rating() == ReviewScore.PASS && note.file() == 0) return null;
+    // Only a previously reviewed, single prose document qualifies. Code, mixed diffs,
+    // examples, unknown markup and unresolved findings always get the full rubric.
+    Map<String, Note> localScope(List<Patch> source, List<String> criteria) {
+        Snapshot prior = alignedPrevious();
+        if (prior == null || !prior.open().isEmpty() || source.size() != 1 || !tests.isEmpty()) return Map.of();
+        Patch patch = source.getFirst();
+        if (!prior.hashes().keySet().equals(Set.of(patch.file())) || !patch.previousFile().isEmpty()
+                || !patch.file().matches("docs/[a-zA-Z0-9_/-]+\\.md")) return Map.of();
+        var lines = patch.text().lines().filter(line -> !line.startsWith("@@ ")).toList();
+        if (lines.stream().noneMatch(line -> line.startsWith("+") || line.startsWith("-"))) return Map.of();
+        if (!lines.stream().allMatch(line -> line.matches("[-+ ][\\p{L} .,!?]*"))) return Map.of();
+        var reason = new Note("N/A", 0, "Prose edit only. No algorithm or runtime workload changes.", "");
+        for (String id : criteria) {
+            if (id.startsWith("Q02.") || id.startsWith("Q11.")) localAnswers.put(id, reason);
         }
-        reused.add(files);
-        batches.put(key, notes);
-        return ReviewBatch.files(files, () -> notes);
-    }
-
-    String method(ReviewBatch batch) {
-        if (batch.crossCheck()) return "Cross-component inspection";
-        return reused.contains(batch.patches()) ? "Reused patch inspection" : "Patch inspection";
-    }
-
-    void begin(List<Patch> source) throws ReviewBatch.Limit {
-        if (!hashes.isEmpty()) throw new IllegalStateException("Reuse requires a new review context");
-        for (Patch patch : source) hashes.put(patch.file(), patch.editHash());
-        if (previous == null) return;
-
-        previous = FindingContinuity.align(previous, source, hashes);
-        previous.open().stream().filter(issue -> hashes.containsKey(issue.path())).forEach(outstanding::add);
-    }
-
-    public Snapshot alignedPrevious() {
-        return previous;
-    }
-
-    private boolean changed(String path) {
-        return previous == null || !hashes.get(path).equals(previous.hashes().get(path));
-    }
-
-    Map<String, Issue> checks(List<Patch> files) {
-        var checks = new LinkedHashMap<String, Issue>();
-        for (var issue : outstanding) {
-            if (files.stream().anyMatch(file -> file.file().equals(issue.path()))) {
-                checks.put("R" + (checks.size() + 1), issue);
-            }
-        }
-        return checks;
+        return Map.copyOf(localAnswers);
     }
 
     // Repository findings give context. Only PR findings require an explicit resolution.
@@ -177,47 +143,16 @@ public final class ReviewContext {
         var related = relatedFindings(files);
         if (!related.isEmpty()) data.put("baseCommitFindings", related);
         if (!tests.isEmpty()) data.put("operatorTestTotals", tests);
-        if (previous != null) {
-            data.put("changedFiles", files.stream().map(Patch::file).filter(this::changed).toList());
+        if (findings.hasBaseline()) {
+            data.put("changedFiles", files.stream().map(Patch::file).filter(findings::changed).toList());
             checks.forEach((key, issue) -> data.put(key, Map.of("file", issue.path(), "category", issue.category(),
                     "cause", issue.note().cause(), "observation", issue.note().evidence())));
         }
         return data.isEmpty() ? "" : MAPPER.writeValueAsString(data) + "\n";
     }
 
-    void recheck(Issue issue, Note answer, List<Patch> files) {
-        if (answer.finding()) {
-            // A newly confirmed defect can be more severe than the original suggestion.
-            if (answer.rating().moreSevereThan(issue.note().rating())) {
-                outstanding.remove(issue);
-                outstanding.add(new Issue(issue.path(), issue.category(), new Note(answer.score(), answer.file(),
-                        answer.evidence(), answer.fix(), issue.note().cause())));
-            }
-            return;
-        }
-        if (answer.rating() != ReviewScore.PASS) return;
-        var citation = files.get(answer.file() - 1).file();
-        if (!citation.equals(issue.path()) || !changed(citation)) return;
-        resolved.put(issue, answer.evidence());
-        outstanding.remove(issue);
-    }
-
-    List<Issue> outstanding() {
-        return List.copyOf(outstanding);
-    }
-
-    void record(Issue issue) {
-        String key = issue.category() + "\n" + issue.key();
-        current.merge(key, issue, (first, second) ->
-                second.note().rating().moreSevereThan(first.note().rating()) ? second : first);
-    }
-
-    boolean hasBaseline() {
-        return previous != null;
-    }
-
-    boolean known(Issue issue) {
-        return previous != null && previous.open().stream().anyMatch(old -> old.key().equals(issue.key()));
+    public Snapshot alignedPrevious() {
+        return findings.alignedPrevious();
     }
 
     void complete() {
@@ -225,37 +160,20 @@ public final class ReviewContext {
     }
 
     public Snapshot snapshot(String head) {
-        return complete ? new Snapshot(head, hashes, List.copyOf(current.values())) : null;
+        return complete ? findings.snapshot(head) : null;
     }
 
     String summary() {
         var text = new StringBuilder();
         if (repositoryBaseline != null) {
             text.append("Repository baseline · ").append(repositoryBaseline.head(), 0, 7)
-                    .append(" · current diff assessed independently.\n\n");
+                    .append(" · advisory context only. Current diff assessed independently.\n\n");
         }
         if (!tests.isEmpty()) text.append(tests).append("\n\n");
-        if (previous != null) {
-            long changed = hashes.keySet().stream().filter(this::changed).count();
-            text.append("Since ").append(previous.head(), 0, 7).append(" · ").append(changed)
-                    .append(" new or changed text patches · ").append(hashes.size() - changed)
-                    .append(" unchanged · all checked.\n\n");
-            for (var old : previous.open()) {
-                if (!hashes.containsKey(old.path())) {
-                    text.append("No longer in text diff · ").append(old.category()).append(" · ")
-                            .append(Feedback.plain(old.path())).append("\n\n");
-                }
-            }
-            for (var entry : resolved.entrySet()) {
-                var issue = entry.getKey();
-                if (current.values().stream().noneMatch(open -> issue.key().equals(open.key()))) {
-                    text.append("Resolved · ").append(issue.category()).append(" · ")
-                            .append(Feedback.plain(issue.path())).append(" · ")
-                            .append(Feedback.plain(entry.getValue())).append("\n\n");
-                }
-            }
-        }
-        if (!reused.isEmpty()) text.append("Primary batches · ").append(reused.size())
+        findings.appendSummary(text);
+        if (!localAnswers.isEmpty()) text.append(localAnswers.size())
+                .append(" local scope checks · prose only · algorithm and performance criteria excluded.\n\n");
+        if (cache.hits() > 0) text.append("Primary batches · ").append(cache.hits())
                 .append(" reused · interactions reviewed again.\n\n");
         if (gapsResolved > 0) text.append("Evidence gaps answered from full patches · ").append(gapsResolved).append("\n\n");
         return text.toString();
